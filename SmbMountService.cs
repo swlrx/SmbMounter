@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace SmbMounter
@@ -8,6 +9,22 @@ namespace SmbMounter
     /// </summary>
     public class SmbMountService
     {
+        // ── Win32 API: 设置驱动器卷标 ──
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetVolumeLabel(string lpRootPathName, string? lpVolumeName);
+
+        /// <summary>设置驱动器在资源管理器中显示的名称</summary>
+        public static bool SetDriveLabel(string driveLetter, string? label)
+        {
+            if (string.IsNullOrWhiteSpace(label)) return false;
+            try
+            {
+                var rootPath = $"{driveLetter}:\\";
+                return SetVolumeLabel(rootPath, label);
+            }
+            catch { return false; }
+        }
+
         /// <summary>获取驱动器显示名称（有备注用备注，否则用盘符）</summary>
         private static string DisplayName(SmbDrive drive)
         {
@@ -119,6 +136,9 @@ namespace SmbMounter
 
                 if (ok)
                 {
+                    // 挂载成功后，用备注名设置盘符标签（在资源管理器中显示）
+                    if (!string.IsNullOrWhiteSpace(drive.Remark))
+                        SetDriveLabel(drive.DriveLetter, drive.Remark);
                     progress?.Report($"✓ {DisplayName(drive)} 挂载成功");
                     return (true, msg);
                 }
@@ -152,6 +172,9 @@ namespace SmbMounter
                 // 先检查是否已挂载
                 if (IsMounted(drive.DriveLetter))
                 {
+                    // 已挂载，但可能标签不对，重新设置
+                    if (!string.IsNullOrWhiteSpace(drive.Remark))
+                        SetDriveLabel(drive.DriveLetter, drive.Remark);
                     progress?.Report($"⊙ {DisplayName(drive)} 已挂载，跳过");
                     continue;
                 }
