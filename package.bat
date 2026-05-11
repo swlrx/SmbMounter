@@ -18,47 +18,50 @@ if %errorlevel% neq 0 (
 echo Build OK.
 echo.
 
-:: Copy icon to publish dir (for installer and runtime)
-copy /Y app.ico publish\app.ico >nul 2>&1
-echo Copied app.ico to publish\
+:: Copy icon to publish dir
+if exist app.ico (
+    copy /Y app.ico publish\app.ico
+    echo Copied app.ico to publish\
+) else (
+    echo [WARN] app.ico not found in current directory
+)
 echo.
 
-:: ── Step 2: Package installer ──
+:: ── Step 2: Check Inno Setup ──
 echo [2/3] Building installer...
 
-:: Check Inno Setup
-where iscc >nul 2>&1
-if %errorlevel% equ 0 (
-    iscc setup.iss
-    if %errorlevel% neq 0 (
-        echo [WARN] Inno Setup compilation failed. EXE is ready in publish\
-        echo        Install Inno Setup 6 to build installer: https://jrsoftware.org/isdl.php
-        echo        After install, add ISCC to PATH or run: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" setup.iss
-        goto :done
-    )
-) else (
-    echo [INFO] Inno Setup (ISCC) not found in PATH.
+set "ISCC="
+if exist "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" (
+    set "ISCC=C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+)
+if exist "C:\Program Files\Inno Setup 6\ISCC.exe" (
+    set "ISCC=C:\Program Files\Inno Setup 6\ISCC.exe"
+)
+
+if "%ISCC%"=="" (
     echo.
-    echo   The EXE is ready in: publish\SmbMounter.exe
+    echo [INFO] Inno Setup not found.
     echo.
-    echo   To build an installer, install Inno Setup 6:
+    echo   The EXE is ready: publish\SmbMounter.exe
+    echo.
+    echo   To build an installer, download Inno Setup 6:
     echo     https://jrsoftware.org/isdl.php
     echo.
-    echo   Then run:
-    echo     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" setup.iss
+    echo   After install, run package.bat again.
     echo.
+    goto :done
+)
+
+"%ISCC%" setup.iss
+if %errorlevel% neq 0 (
+    echo [WARN] Installer build failed. EXE is still ready in publish\
     goto :done
 )
 
 echo.
 echo [3/3] Done!
 echo.
-echo Installer: publish\SmbMounter_Setup_*.exe
-echo.
-
-:: Show file sizes
-for %%F in (publish\SmbMounter.exe) do echo App:     %%~zF bytes
-for %%F in (publish\SmbMounter_Setup_*.exe) do echo Setup:   %%~zF bytes
+dir /b publish\SmbMounter_Setup_*.exe 2>nul
 echo.
 
 :done
