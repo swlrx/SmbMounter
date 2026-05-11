@@ -1,0 +1,19 @@
+# Build output
+bin/
+obj/
+publish/
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+*.cache
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Preview images (not needed in repo)
+preview_*.png
