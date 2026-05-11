@@ -65,6 +65,9 @@ namespace SmbMounter
             var config = ConfigManager.Load();
             var startMinimized = args.Contains("--minimized") || config.StartMinimized;
 
+            // 设置系统全局 persistent:no（防止 Windows 自动恢复映射导致 Explorer 卡死）
+            SmbMountService.SetPersistentNo();
+
             // 创建托盘图标
             _trayIcon = CreateTrayIcon();
 

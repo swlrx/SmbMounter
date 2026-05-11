@@ -49,6 +49,28 @@ namespace SmbMounter
             return RunNet($"use {driveLetter}: /delete /y");
         }
 
+        /// <summary>设置系统全局 persistent:no，防止 Windows 自动恢复映射</summary>
+        public static void SetPersistentNo()
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "net",
+                    Arguments = "use /persistent:no",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    StandardOutputEncoding = Encoding.Default,
+                    StandardErrorEncoding = Encoding.Default,
+                };
+                using var proc = Process.Start(psi)!;
+                proc.WaitForExit(5000);
+            }
+            catch { }
+        }
+
         /// <summary>检查驱动器是否已挂载</summary>
         public static bool IsMounted(string driveLetter)
         {
