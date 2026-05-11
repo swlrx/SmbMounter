@@ -6,6 +6,28 @@ namespace SmbMounter
         private static readonly Mutex _mutex = new(true, "SmbMounter_SingleInstance");
         private static NotifyIcon? _trayIcon;
         private static MainForm? _mainForm;
+        private static Icon? _appIcon;
+
+        /// <summary>加载应用图标（嵌入资源或同目录 app.ico）</summary>
+        private static Icon LoadAppIcon()
+        {
+            if (_appIcon != null) return _appIcon;
+            try
+            {
+                // 尝试从可执行文件同目录加载 app.ico
+                var exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                var icoPath = Path.Combine(exeDir, "app.ico");
+                if (File.Exists(icoPath))
+                {
+                    _appIcon = new Icon(icoPath);
+                    return _appIcon;
+                }
+            }
+            catch { }
+            // 回退到默认图标
+            _appIcon = SystemIcons.Application;
+            return _appIcon;
+        }
 
         [STAThread]
         static void Main(string[] args)
@@ -29,7 +51,8 @@ namespace SmbMounter
             _trayIcon = CreateTrayIcon();
 
             // 创建主窗口
-            _mainForm = new MainForm(config);
+            var icon = LoadAppIcon();
+            _mainForm = new MainForm(config, icon);
             _mainForm.SetTrayIcon(_trayIcon);
 
             if (!startMinimized)
@@ -48,9 +71,10 @@ namespace SmbMounter
 
         private static NotifyIcon CreateTrayIcon()
         {
+            var appIcon = LoadAppIcon();
             var icon = new NotifyIcon
             {
-                Icon = SystemIcons.Application,
+                Icon = appIcon,
                 Text = "SMB 挂载助手",
                 Visible = true,
                 ContextMenuStrip = CreateTrayMenu(),

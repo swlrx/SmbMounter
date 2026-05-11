@@ -19,10 +19,12 @@ namespace SmbMounter
         private ToolStripStatusLabel _statusLabel = null!;
         private TextBox _logBox = null!;
 
-        public MainForm(AppConfig config)
+        public MainForm(AppConfig config, Icon? appIcon = null)
         {
             _config = config;
             InitializeComponent();
+            if (appIcon != null)
+                Icon = appIcon;
             LoadDrives();
             _ = RefreshStatusAsync();
         }
