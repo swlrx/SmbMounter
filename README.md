@@ -16,6 +16,28 @@ Windows 映射网络驱动器（SMB）时，如果远程服务器不可达或网
 - 通过 `net use` 命令异步挂载/卸载 SMB 驱动器
 - 启动时等待网络就绪后再挂载，带重试机制
 - 关闭窗口不退出，最小化到系统托盘
+- 退出时自动卸载所有驱动器，防止 Explorer 卡死
+
+---
+
+## 安装方法
+
+### 方法一：安装包（推荐）
+
+1. 下载 `SmbMounter_Setup_x.x.x.exe`
+2. 双击运行安装向导
+3. 可选勾选"开机自动启动"
+4. 安装完成后自动启动
+
+**升级**：直接运行新版安装包，会自动覆盖安装，配置文件保留。
+
+**卸载**：开始菜单 → 卸载 SMB Mounter，或 控制面板 → 卸载程序
+
+### 方法二：绿色版
+
+1. 下载 `SmbMounter.exe` 和 `app.ico`（放在同一目录）
+2. 双击 `SmbMounter.exe` 即可运行
+3. 配置文件在 `%APPDATA%\SmbMounter\config.json`
 
 ---
 
@@ -42,7 +64,8 @@ Windows 映射网络驱动器（SMB）时，如果远程服务器不可达或网
 
 ### 第二步：启动 SmbMounter
 
-- 双击 `publish\SmbMounter.exe`
+- 安装版：开始菜单 → SMB Mounter
+- 绿色版：双击 `SmbMounter.exe`
 - 程序启动后出现在**系统托盘**（右下角时钟旁边）
 - 双击托盘图标可打开主界面
 
@@ -57,7 +80,7 @@ Windows 映射网络驱动器（SMB）时，如果远程服务器不可达或网
    | SMB 路径 | 共享路径 | `\\192.168.1.100\share` |
    | 用户名 | 可选，留空用当前 Windows 账号 | `admin` |
    | 密码 | 可选 | `123456` |
-   | 备注 | 可选，方便识别 | `NAS共享` |
+   | 备注 | 可选，方便识别（挂载日志中会显示） | `NAS共享` |
 
 3. 点击 **确定** 保存
 
@@ -95,7 +118,7 @@ Windows 映射网络驱动器（SMB）时，如果远程服务器不可达或网
 | 暂时禁用 | 右键 → 切换启用/禁用（不会删除配置） |
 | 刷新状态 | 点击 **🔄 刷新状态** 查看当前挂载情况 |
 | 打开主界面 | 双击托盘图标 |
-| 完全退出 | 托盘右键 → **❌ 退出** |
+| 完全退出 | 托盘右键 → **❌ 退出**（会自动卸载所有驱动器） |
 
 ---
 
@@ -104,21 +127,33 @@ Windows 映射网络驱动器（SMB）时，如果远程服务器不可达或网
 ### 前置要求
 
 - Windows 10 / 11
-- .NET 8 SDK（如未安装：`winget install Microsoft.DotNet.SDK.8`）
+- .NET 8 SDK：`winget install Microsoft.DotNet.SDK.8`
+- Inno Setup 6（仅打包安装包需要）：https://jrsoftware.org/isdl.php
 
-### 一键编译
+### 一键编译（仅 EXE）
 
 ```
 双击 build.bat
 ```
 
-编译完成后在 `publish\` 目录下生成 `SmbMounter.exe`（约 60-80MB，独立运行，无需额外依赖）。
+### 一键编译 + 打包安装包
+
+```
+双击 package.bat
+```
+
+生成文件：
+- `publish\SmbMounter.exe` — 绿色版 EXE
+- `publish\SmbMounter_Setup_x.x.x.exe` — 安装包
 
 ### 手动编译
 
 ```bash
-dotnet restore
+# 仅编译
 dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true
+
+# 编译 + 打包安装包（需要 Inno Setup）
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" setup.iss
 ```
 
 ---
@@ -158,7 +193,7 @@ dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true
 |------|--------|------|
 | 开机自动启动 | 关 | 写入注册表，开机自启 |
 | 启动后自动挂载 | 开 | 程序启动后自动挂载所有已启用的驱动器 |
-| 最小化到托盘启动 | 开 | 开机后不显示窗口，安静运行 |
+| 最小化到托盘启动 | 关 | 开机后不显示窗口，安静运行 |
 | 挂载成功后显示通知 | 开 | 托盘气泡提示 |
 | 启动延迟 | 10 秒 | 等网络就绪后再挂载，避免开机时网络还没连上 |
 | 重试次数 | 3 次 | 挂载失败后重试几次 |
@@ -172,3 +207,4 @@ dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true
 - 系统托盘 NotifyIcon
 - `net use` 命令行挂载
 - JSON 配置持久化（System.Text.Json）
+- Inno Setup 6 安装包
