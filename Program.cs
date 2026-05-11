@@ -109,6 +109,15 @@ namespace SmbMounter
 
         private static void OnExit(object? sender, EventArgs e)
         {
+            // 退出前卸载所有由本程序挂载的驱动器
+            try
+            {
+                var config = ConfigManager.Load();
+                SmbMountService.UnmountAll(config.Drives);
+                ShowBalloon("已卸载所有驱动器并退出");
+            }
+            catch { }
+
             _trayIcon?.Dispose();
             _mutex.ReleaseMutex();
             Application.Exit();
