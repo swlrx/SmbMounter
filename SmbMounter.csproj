@@ -17,8 +17,9 @@
   <ItemGroup>
     <Content Include="app.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <Pack>true</Pack>
-      <PackagePath>.</PackagePath>
     </Content>
+    <EmbeddedResource Include="app.ico">
+      <LogicalName>SmbMounter.app.ico</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 </Project>

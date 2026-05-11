@@ -8,23 +8,41 @@ namespace SmbMounter
         private static MainForm? _mainForm;
         private static Icon? _appIcon;
 
-        /// <summary>加载应用图标（嵌入资源或同目录 app.ico）</summary>
+        /// <summary>加载应用图标（同目录 app.ico → 嵌入资源 → 默认）</summary>
         private static Icon LoadAppIcon()
         {
             if (_appIcon != null) return _appIcon;
             try
             {
-                // 尝试从可执行文件同目录加载 app.ico
-                var exeDir = AppDomain.CurrentDomain.BaseDirectory;
-                var icoPath = Path.Combine(exeDir, "app.ico");
-                if (File.Exists(icoPath))
+                // 优先从 exe 实际所在目录加载（兼容单文件发布）
+                var exePath = Environment.ProcessPath;
+                if (exePath != null)
                 {
-                    _appIcon = new Icon(icoPath);
+                    var exeDir = Path.GetDirectoryName(exePath) ?? "";
+                    var icoPath = Path.Combine(exeDir, "app.ico");
+                    if (File.Exists(icoPath))
+                    {
+                        _appIcon = new Icon(icoPath);
+                        return _appIcon;
+                    }
+                }
+                // 回退：从程序集目录
+                var asmDir = AppContext.BaseDirectory;
+                var asmIco = Path.Combine(asmDir, "app.ico");
+                if (File.Exists(asmIco))
+                {
+                    _appIcon = new Icon(asmIco);
+                    return _appIcon;
+                }
+                // 回退：从嵌入资源提取
+                using var stream = typeof(Program).Assembly.GetManifestResourceStream("SmbMounter.app.ico");
+                if (stream != null)
+                {
+                    _appIcon = new Icon(stream);
                     return _appIcon;
                 }
             }
             catch { }
-            // 回退到默认图标
             _appIcon = SystemIcons.Application;
             return _appIcon;
         }
