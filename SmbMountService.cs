@@ -8,6 +8,14 @@ namespace SmbMounter
     /// </summary>
     public class SmbMountService
     {
+        /// <summary>获取驱动器显示名称（有备注用备注，否则用盘符）</summary>
+        private static string DisplayName(SmbDrive drive)
+        {
+            return !string.IsNullOrWhiteSpace(drive.Remark)
+                ? drive.Remark
+                : $"{drive.DriveLetter}:";
+        }
+
         /// <summary>挂载单个驱动器，返回是否成功</summary>
         public static (bool success, string message) Mount(SmbDrive drive)
         {
@@ -84,16 +92,16 @@ namespace SmbMounter
                 }
 
                 var attempt = i + 1;
-                progress?.Report($"正在挂载 {drive.DriveLetter}: → {drive.RemotePath}（第 {attempt} 次）...");
+                progress?.Report($"正在挂载 {DisplayName(drive)}（第 {attempt} 次）...");
                 var (ok, msg) = Mount(drive);
 
                 if (ok)
                 {
-                    progress?.Report($"✓ {drive.DriveLetter}: 挂载成功");
+                    progress?.Report($"✓ {DisplayName(drive)} 挂载成功");
                     return (true, msg);
                 }
 
-                progress?.Report($"✗ {drive.DriveLetter}: {msg}");
+                progress?.Report($"✗ {DisplayName(drive)}: {msg}");
                 if (i == retryCount)
                     return (false, $"挂载失败（已重试 {retryCount} 次）: {msg}");
             }
@@ -122,7 +130,7 @@ namespace SmbMounter
                 // 先检查是否已挂载
                 if (IsMounted(drive.DriveLetter))
                 {
-                    progress?.Report($"⊙ {drive.DriveLetter}: 已挂载，跳过");
+                    progress?.Report($"⊙ {DisplayName(drive)} 已挂载，跳过");
                     continue;
                 }
 
@@ -140,12 +148,12 @@ namespace SmbMounter
             {
                 if (!IsMounted(drive.DriveLetter))
                 {
-                    progress?.Report($"⊙ {drive.DriveLetter}: 未挂载，跳过");
+                    progress?.Report($"⊙ {DisplayName(drive)} 未挂载，跳过");
                     continue;
                 }
 
                 var (ok, msg) = Unmount(drive.DriveLetter);
-                progress?.Report(ok ? $"✓ {drive.DriveLetter}: 已卸载" : $"✗ {drive.DriveLetter}: {msg}");
+                progress?.Report(ok ? $"✓ {DisplayName(drive)} 已卸载" : $"✗ {DisplayName(drive)}: {msg}");
             }
         }
 
