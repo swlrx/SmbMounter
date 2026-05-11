@@ -7,7 +7,14 @@ echo    SMB Mounter - Build and Package
 echo ==========================================
 echo.
 
-:: ── Step 1: Build ──
+:: ── Step 1: Clean + Build ──
+echo [1/3] Cleaning old build...
+if exist publish rd /s /q publish
+if exist bin rd /s /q bin
+if exist obj rd /s /q obj
+echo Clean done.
+echo.
+
 echo [1/3] Publishing application...
 dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
 if %errorlevel% neq 0 (
