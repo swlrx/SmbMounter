@@ -5,11 +5,14 @@ using System.Text;
 namespace SmbMounter
 {
     /// <summary>
-    /// SMB 挂载服务 — 通过 net use 命令管理网络驱动器
+    /// SMB 挂载服务 - 通过 net use 命令管理网络驱动器
     /// </summary>
     public class SmbMountService
     {
-        // ── Win32 API: 设置驱动器卷标 ──
+        // 中文 Windows 系统 net use 输出编码为 GBK (codepage 936)
+        // .NET 8 的 Encoding.Default 始终返回 UTF-8，必须显式用 GetEncoding(936)
+        private static readonly Encoding Gbk = Encoding.GetEncoding(936);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SetVolumeLabel(string lpRootPathName, string? lpVolumeName);
 
@@ -79,8 +82,8 @@ namespace SmbMounter
                     RedirectStandardError = true,
                     UseShellExecute = false,
                     CreateNoWindow = true,
-                    StandardOutputEncoding = Encoding.Default,
-                    StandardErrorEncoding = Encoding.Default,
+                    StandardOutputEncoding = Gbk,
+                    StandardErrorEncoding = Gbk,
                 };
                 using var proc = Process.Start(psi)!;
                 proc.WaitForExit(5000);
@@ -216,8 +219,8 @@ namespace SmbMounter
                     RedirectStandardError = true,
                     UseShellExecute = false,
                     CreateNoWindow = true,
-                    StandardOutputEncoding = Encoding.Default,
-                    StandardErrorEncoding = Encoding.Default,
+                    StandardOutputEncoding = Gbk,
+                    StandardErrorEncoding = Gbk,
                 };
 
                 using var proc = Process.Start(psi)!;

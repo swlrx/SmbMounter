@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace SmbMounter
 {
     internal static class Program
@@ -8,7 +10,7 @@ namespace SmbMounter
         private static MainForm? _mainForm;
         private static Icon? _appIcon;
 
-        /// <summary>加载应用图标（同目录 app.ico → 嵌入资源 → 默认）</summary>
+        /// <summary>加载应用图标（同目录 app.ico -> 嵌入资源 -> 默认）</summary>
         private static Icon LoadAppIcon()
         {
             if (_appIcon != null) return _appIcon;
@@ -50,6 +52,10 @@ namespace SmbMounter
         [STAThread]
         static void Main(string[] args)
         {
+            // 注册 CodePages 编码提供程序，使 Encoding.Default 返回系统 ANSI 编码（中文 Windows = GBK）
+            // .NET 8 默认只包含 UTF-8，不注册的话 net use 输出的中文会乱码
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+
             // 单实例检测
             if (!_mutex.WaitOne(0, false))
             {

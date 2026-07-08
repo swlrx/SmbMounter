@@ -34,7 +34,8 @@ namespace SmbMounter
         private void InitializeComponent()
         {
             // ── 窗体属性 ──
-            Text = "SMB 挂载助手";
+            var ver = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+            Text = $"SMB 挂载助手 v{ver}";
             Size = new Size(720, 520);
             MinimumSize = new Size(600, 400);
             StartPosition = FormStartPosition.CenterScreen;
@@ -86,7 +87,11 @@ namespace SmbMounter
             };
 
             _grid.Columns.AddRange(
-                new DataGridViewCheckBoxColumn { Name = "Enabled", HeaderText = "启用", Width = 50 },
+                new DataGridViewCheckBoxColumn
+                {
+                    Name = "Enabled", HeaderText = "启用", Width = 50,
+                    DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleCenter },
+                },
                 new DataGridViewTextBoxColumn { Name = "DriveLetter", HeaderText = "盘符", Width = 55 },
                 new DataGridViewTextBoxColumn { Name = "RemotePath", HeaderText = "SMB 路径", Width = 220 },
                 new DataGridViewTextBoxColumn { Name = "Username", HeaderText = "用户名", Width = 90 },
@@ -97,6 +102,7 @@ namespace SmbMounter
             ((DataGridViewColumn)_grid.Columns["Remark"]!).AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
 
             _grid.CellDoubleClick += OnGridDoubleClick;
+            _grid.CellContentClick += OnGridCellContentClick;
             _grid.KeyDown += (_, e) =>
             {
                 if (e.KeyCode == Keys.Delete) OnDeleteDrive();
@@ -309,6 +315,21 @@ namespace SmbMounter
         private void OnGridDoubleClick(object? sender, DataGridViewCellEventArgs e)
         {
             if (e.RowIndex >= 0) OnEditDrive();
+        }
+
+        private void OnGridCellContentClick(object? sender, DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex < 0) return;
+            if (_grid.Columns[e.ColumnIndex].Name != "Enabled") return;
+
+            var drive = _grid.Rows[e.RowIndex].Tag as SmbDrive;
+            if (drive == null) return;
+
+            // grid 只读模式下勾选框不会自动切换，手动取反并写回 cell
+            var current = (bool)_grid.Rows[e.RowIndex].Cells["Enabled"].Value!;
+            drive.Enabled = !current;
+            _grid.Rows[e.RowIndex].Cells["Enabled"].Value = drive.Enabled;
+            ConfigManager.Save(_config);
         }
 
         private void OnSettings(object? sender, EventArgs e)
