@@ -112,6 +112,7 @@ namespace SmbMounter
             catch (Exception ex)
             {
                 MessageBox.Show($"设置开机自启失败: {ex.Message}", "错误", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
             }
 
             Config.AutoStart = _chkAutoStart.Checked;

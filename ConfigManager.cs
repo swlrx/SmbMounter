@@ -26,7 +26,12 @@ namespace SmbMounter
                 if (File.Exists(ConfigPath))
                 {
                     var json = File.ReadAllText(ConfigPath);
-                    return JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? new AppConfig();
+                    var config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? new AppConfig();
+                    config.Drives = config.Drives?.Where(d => d != null).ToList() ?? new();
+                    config.MountDelaySeconds = Math.Clamp(config.MountDelaySeconds, 0, 120);
+                    config.RetryCount = Math.Clamp(config.RetryCount, 0, 20);
+                    config.RetryIntervalSeconds = Math.Clamp(config.RetryIntervalSeconds, 1, 60);
+                    return config;
                 }
             }
             catch { }

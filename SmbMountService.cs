@@ -1,242 +1,174 @@
-using System.Diagnostics;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
 namespace SmbMounter
 {
-    /// <summary>
-    /// SMB 挂载服务 - 通过 net use 命令管理网络驱动器
-    /// </summary>
-    public class SmbMountService
+    public static class SmbMountService
     {
-        // 中文 Windows 系统 net use 输出编码为 GBK (codepage 936)
-        // .NET 8 的 Encoding.Default 始终返回 UTF-8，必须显式用 GetEncoding(936)
-        private static readonly Encoding Gbk = Encoding.GetEncoding(936);
+        private const int ResourceTypeDisk = 1;
+        private const int ErrorMoreData = 234;
+        private const int ErrorNotConnected = 2250;
+        // 只记录本次运行实际建立的映射，退出时不清理原先就存在的映射。
+        private static readonly Dictionary<string, string> OwnedMappings = new(StringComparer.OrdinalIgnoreCase);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct NetResource
+        {
+            public int Scope, Type, DisplayType, Usage;
+            public string LocalName, RemoteName;
+            public string? Comment, Provider;
+        }
+
+        [DllImport("mpr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int WNetAddConnection2W(ref NetResource resource, string? password, string? username, int flags);
+
+        [DllImport("mpr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int WNetGetConnectionW(string localName, StringBuilder remoteName, ref int length);
+
+        [DllImport("mpr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int WNetCancelConnection2W(string name, int flags, [MarshalAs(UnmanagedType.Bool)] bool force);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SetVolumeLabel(string lpRootPathName, string? lpVolumeName);
 
-        /// <summary>设置驱动器在资源管理器中显示的名称</summary>
-        public static bool SetDriveLabel(string driveLetter, string? label)
+        private static string DisplayName(SmbDrive drive) =>
+            string.IsNullOrWhiteSpace(drive.Remark) ? $"{drive.DriveLetter}:" : drive.Remark;
+
+        internal static bool IsValidLetter(string? letter) =>
+            letter is { Length: 1 } && char.ToUpperInvariant(letter[0]) is >= 'D' and <= 'Z';
+
+        internal static bool IsSharePath(string? path)
         {
-            if (string.IsNullOrWhiteSpace(label)) return false;
-            try
+            if (path == null || !path.StartsWith(@"\\", StringComparison.Ordinal) || path.Length < 5 || path.IndexOfAny(['"', '/', '\0']) >= 0)
+                return false;
+            var parts = path[2..].TrimEnd('\\').Split('\\');
+            return parts.Length >= 2 && parts.All(p => !string.IsNullOrWhiteSpace(p) && p is not "." and not ".." && p != "?");
+        }
+
+        private static bool SamePath(string left, string right) =>
+            string.Equals(left.TrimEnd('\\'), right.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+
+        private static (int code, string path) GetConnection(string letter)
+        {
+            var buffer = new StringBuilder(512);
+            var length = buffer.Capacity;
+            var code = WNetGetConnectionW($"{letter}:", buffer, ref length);
+            if (code == ErrorMoreData)
             {
-                var rootPath = $"{driveLetter}:\\";
-                return SetVolumeLabel(rootPath, label);
+                buffer = new StringBuilder(length);
+                code = WNetGetConnectionW($"{letter}:", buffer, ref length);
             }
-            catch { return false; }
+            return (code, code == 0 ? buffer.ToString() : "");
         }
 
-        /// <summary>获取驱动器显示名称（有备注用备注，否则用盘符）</summary>
-        private static string DisplayName(SmbDrive drive)
+        public static string GetStatus(SmbDrive drive)
         {
-            return !string.IsNullOrWhiteSpace(drive.Remark)
-                ? drive.Remark
-                : $"{drive.DriveLetter}:";
-        }
-
-        /// <summary>挂载单个驱动器，返回是否成功</summary>
-        public static (bool success, string message) Mount(SmbDrive drive)
-        {
-            if (string.IsNullOrWhiteSpace(drive.DriveLetter) || string.IsNullOrWhiteSpace(drive.RemotePath))
-                return (false, "盘符或路径不能为空");
-
-            // 先尝试卸载已有映射（忽略错误）
-            Unmount(drive.DriveLetter);
-
-            var sb = new StringBuilder();
-            sb.Append($"use {drive.DriveLetter}: \"{drive.RemotePath}\"");
-
-            if (!string.IsNullOrWhiteSpace(drive.Username))
+            if (!IsValidLetter(drive.DriveLetter) || !IsSharePath(drive.RemotePath)) return "配置无效";
+            var (code, path) = GetConnection(drive.DriveLetter);
+            return code switch
             {
-                sb.Append($" \"{drive.Password ?? ""}\"");
-                sb.Append($" /user:\"{drive.Username}\"");
-            }
-            else
-            {
-                sb.Append(" /persistent:no");
-            }
-
-            sb.Append(" /persistent:no");
-
-            return RunNet(sb.ToString());
+                0 => SamePath(path, drive.RemotePath) ? "✅ 已挂载" : "盘符冲突",
+                ErrorNotConnected => Environment.GetLogicalDrives().Any(d =>
+                    d.StartsWith($"{drive.DriveLetter}:", StringComparison.OrdinalIgnoreCase)) ? "盘符占用" : "⬜ 未挂载",
+                1201 => "连接断开",
+                _ => $"状态未知 ({code})",
+            };
         }
 
-        /// <summary>卸载驱动器</summary>
-        public static (bool success, string message) Unmount(string driveLetter)
-        {
-            return RunNet($"use {driveLetter}: /delete /y");
-        }
+        private static (bool success, string message) Result(int code) =>
+            code == 0 ? (true, "") : (false, $"{new Win32Exception(code).Message}（{code}）");
 
-        /// <summary>设置系统全局 persistent:no，防止 Windows 自动恢复映射</summary>
-        public static void SetPersistentNo()
+        private static (bool success, string message, bool retry) Mount(SmbDrive drive)
         {
-            try
+            if (!IsValidLetter(drive.DriveLetter) || !IsSharePath(drive.RemotePath))
+                return (false, "盘符或 SMB 共享路径无效", false);
+
+            var (code, path) = GetConnection(drive.DriveLetter);
+            if (code == 0)
+                return SamePath(path, drive.RemotePath)
+                    ? (true, "已挂载，跳过", false)
+                    : (false, $"{drive.DriveLetter}: 已映射到其他共享，不会自动替换", false);
+
+            var resource = new NetResource
             {
-                var psi = new ProcessStartInfo
+                Type = ResourceTypeDisk, LocalName = $"{drive.DriveLetter}:", RemoteName = drive.RemotePath,
+            };
+            var username = string.IsNullOrWhiteSpace(drive.Username) ? null : drive.Username;
+            // flags 为 0：不写入 Windows 的持久映射，也不更改全局默认设置。
+            code = WNetAddConnection2W(ref resource, username == null ? null : drive.Password ?? "", username, 0);
+            if (code == 0)
+            {
+                OwnedMappings[drive.DriveLetter] = drive.RemotePath;
+                if (!string.IsNullOrWhiteSpace(drive.Remark))
                 {
-                    FileName = "net",
-                    Arguments = "use /persistent:no",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    StandardOutputEncoding = Gbk,
-                    StandardErrorEncoding = Gbk,
-                };
-                using var proc = Process.Start(psi)!;
-                proc.WaitForExit(5000);
-            }
-            catch { }
-        }
-
-        /// <summary>检查驱动器是否已挂载</summary>
-        public static bool IsMounted(string driveLetter)
-        {
-            var (_, output) = RunNet($"use {driveLetter}:");
-            return output.Contains("远程名称") || output.Contains("Remote name") ||
-                   output.Contains("状态") || output.Contains("OK") ||
-                   output.Contains(driveLetter + ":");
-        }
-
-        /// <summary>获取所有已挂载的网络驱动器</summary>
-        public static List<string> GetMountedDrives()
-        {
-            var (_, output) = RunNet("use");
-            var drives = new List<string>();
-            foreach (var line in output.Split('\n'))
-            {
-                var trimmed = line.Trim();
-                if (trimmed.Length > 1 && trimmed[1] == ':')
-                {
-                    drives.Add(trimmed.Substring(0, 1).ToUpper());
+                    try { SetVolumeLabel($"{drive.DriveLetter}:\\", drive.Remark); }
+                    catch (EntryPointNotFoundException) { /* 标签不影响挂载 */ }
                 }
+                return (true, "挂载成功", false);
             }
-            return drives;
+            // 盘符占用、凭据冲突和登录失败重试不会解决。
+            return (false, Result(code).message, code is not (85 or 86 or 1202 or 1219 or 1326));
         }
 
-        /// <summary>带重试的挂载</summary>
-        public static async Task<(bool success, string message)> MountWithRetryAsync(
-            SmbDrive drive, int retryCount, int retryIntervalSeconds,
-            IProgress<string>? progress = null,
-            CancellationToken ct = default)
+        public static (bool success, string message) Unmount(SmbDrive drive)
         {
-            for (int i = 0; i <= retryCount; i++)
-            {
-                if (ct.IsCancellationRequested)
-                    return (false, "已取消");
+            if (!IsValidLetter(drive.DriveLetter) || !IsSharePath(drive.RemotePath))
+                return (false, "盘符或 SMB 共享路径无效");
+            var (code, path) = GetConnection(drive.DriveLetter);
+            if (code == ErrorNotConnected) return (true, "未挂载，跳过");
+            if (code != 0) return Result(code);
+            if (!SamePath(path, drive.RemotePath)) return (false, "盘符已映射到其他共享，不会卸载");
 
+            // 有文件打开时返回错误，而不是强行断开。
+            code = WNetCancelConnection2W($"{drive.DriveLetter}:", 0, false);
+            if (code == 0) OwnedMappings.Remove(drive.DriveLetter);
+            return code == 0 ? (true, "已卸载") : Result(code);
+        }
+
+        public static async Task<(bool success, string message)> MountWithRetryAsync(
+            SmbDrive drive, int retryCount, int retryIntervalSeconds, IProgress<string>? progress = null)
+        {
+            for (int i = 0; ; i++)
+            {
                 if (i > 0)
                 {
                     progress?.Report($"第 {i}/{retryCount} 次重试，等待 {retryIntervalSeconds} 秒...");
-                    await Task.Delay(retryIntervalSeconds * 1000, ct);
+                    await Task.Delay(TimeSpan.FromSeconds(retryIntervalSeconds));
                 }
-
-                var attempt = i + 1;
-                progress?.Report($"正在挂载 {DisplayName(drive)}（第 {attempt} 次）...");
-                var (ok, msg) = Mount(drive);
-
-                if (ok)
-                {
-                    // 挂载成功后，用备注名设置盘符标签（在资源管理器中显示）
-                    if (!string.IsNullOrWhiteSpace(drive.Remark))
-                        SetDriveLabel(drive.DriveLetter, drive.Remark);
-                    progress?.Report($"✓ {DisplayName(drive)} 挂载成功");
-                    return (true, msg);
-                }
-
-                progress?.Report($"✗ {DisplayName(drive)}: {msg}");
-                if (i == retryCount)
-                    return (false, $"挂载失败（已重试 {retryCount} 次）: {msg}");
+                progress?.Report($"正在挂载 {DisplayName(drive)}（第 {i + 1} 次）...");
+                var (ok, msg, retry) = Mount(drive);
+                progress?.Report($"{(ok ? "✓" : "✗")} {DisplayName(drive)}: {msg}");
+                if (ok || !retry || i >= retryCount) return (ok, msg);
             }
-
-            return (false, "未知错误");
         }
 
-        /// <summary>批量挂载所有已启用的驱动器</summary>
-        public static async Task MountAllAsync(AppConfig config,
-            IProgress<string>? progress = null,
-            CancellationToken ct = default)
+        public static async Task<string> MountAllAsync(AppConfig config, IProgress<string>? progress = null)
         {
             var drives = config.Drives.Where(d => d.Enabled).ToList();
-            if (drives.Count == 0)
-            {
-                progress?.Report("没有需要挂载的驱动器");
-                return;
-            }
-
-            progress?.Report($"开始挂载 {drives.Count} 个驱动器...");
-
+            if (drives.Count == 0) return "没有启用的驱动器";
+            var success = 0;
             foreach (var drive in drives)
             {
-                if (ct.IsCancellationRequested) break;
-
-                // 先检查是否已挂载
-                if (IsMounted(drive.DriveLetter))
-                {
-                    // 已挂载，但可能标签不对，重新设置
-                    if (!string.IsNullOrWhiteSpace(drive.Remark))
-                        SetDriveLabel(drive.DriveLetter, drive.Remark);
-                    progress?.Report($"⊙ {DisplayName(drive)} 已挂载，跳过");
-                    continue;
-                }
-
-                await MountWithRetryAsync(drive, config.RetryCount,
-                    config.RetryIntervalSeconds, progress, ct);
+                if ((await MountWithRetryAsync(drive, config.RetryCount, config.RetryIntervalSeconds, progress)).success)
+                    success++;
             }
-
-            progress?.Report("全部挂载操作完成");
+            return $"挂载完成：{success}/{drives.Count} 项可用";
         }
 
-        /// <summary>批量卸载所有已配置的驱动器</summary>
-        public static void UnmountAll(List<SmbDrive> drives, IProgress<string>? progress = null)
+        public static string UnmountAll(IEnumerable<SmbDrive> drives, IProgress<string>? progress = null)
         {
-            foreach (var drive in drives.Where(d => d.Enabled))
+            var failed = 0;
+            foreach (var drive in drives)
             {
-                if (!IsMounted(drive.DriveLetter))
-                {
-                    progress?.Report($"⊙ {DisplayName(drive)} 未挂载，跳过");
-                    continue;
-                }
-
-                var (ok, msg) = Unmount(drive.DriveLetter);
-                progress?.Report(ok ? $"✓ {DisplayName(drive)} 已卸载" : $"✗ {DisplayName(drive)}: {msg}");
+                var (ok, msg) = Unmount(drive);
+                progress?.Report($"{(ok ? "✓" : "✗")} {DisplayName(drive)}: {msg}");
+                if (!ok) failed++;
             }
+            return failed == 0 ? "卸载操作完成" : $"有 {failed} 项未能卸载，请查看日志";
         }
 
-        // ─── 内部工具 ──────────────────────────────────
-
-        private static (bool success, string output) RunNet(string args)
-        {
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "net",
-                    Arguments = args,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    StandardOutputEncoding = Gbk,
-                    StandardErrorEncoding = Gbk,
-                };
-
-                using var proc = Process.Start(psi)!;
-                var output = proc.StandardOutput.ReadToEnd();
-                var error = proc.StandardError.ReadToEnd();
-                proc.WaitForExit(15000);
-
-                if (proc.ExitCode == 0)
-                    return (true, output);
-
-                return (false, string.IsNullOrWhiteSpace(error) ? output : error);
-            }
-            catch (Exception ex)
-            {
-                return (false, $"执行 net 命令失败: {ex.Message}");
-            }
-        }
+        public static string UnmountOwned(IProgress<string> progress) => UnmountAll(
+            OwnedMappings.Select(m => new SmbDrive { DriveLetter = m.Key, RemotePath = m.Value }).ToArray(), progress);
     }
 }

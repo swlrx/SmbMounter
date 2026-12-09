@@ -1,14 +1,16 @@
-using System.Text;
+using System.Net.Sockets;
 
 namespace SmbMounter
 {
     internal static class Program
     {
         // 单实例互斥
-        private static readonly Mutex _mutex = new(true, "SmbMounter_SingleInstance");
+        private static readonly Mutex _mutex = new(false, "SmbMounter_SingleInstance");
         private static NotifyIcon? _trayIcon;
         private static MainForm? _mainForm;
         private static Icon? _appIcon;
+        private static readonly CancellationTokenSource Startup = new();
+        private static bool _exiting;
 
         /// <summary>加载应用图标（同目录 app.ico -> 嵌入资源 -> 默认）</summary>
         private static Icon LoadAppIcon()
@@ -52,27 +54,23 @@ namespace SmbMounter
         [STAThread]
         static void Main(string[] args)
         {
-            // 注册 CodePages 编码提供程序，使 Encoding.Default 返回系统 ANSI 编码（中文 Windows = GBK）
-            // .NET 8 默认只包含 UTF-8，不注册的话 net use 输出的中文会乱码
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
-            // 单实例检测
-            if (!_mutex.WaitOne(0, false))
+            try
             {
-                MessageBox.Show("SMB 挂载助手已在运行", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
+                if (!_mutex.WaitOne(0, false))
+                {
+                    MessageBox.Show("SMB 挂载助手已在运行", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
             }
+            catch (AbandonedMutexException) { /* 已取得上次异常退出释放的锁 */ }
 
+            Application.SetHighDpiMode(HighDpiMode.SystemAware);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.SetHighDpiMode(HighDpiMode.SystemAware);
 
             // 加载配置
             var config = ConfigManager.Load();
             var startMinimized = args.Contains("--minimized") || config.StartMinimized;
-
-            // 设置系统全局 persistent:no（防止 Windows 自动恢复映射导致 Explorer 卡死）
-            SmbMountService.SetPersistentNo();
 
             // 创建托盘图标
             _trayIcon = CreateTrayIcon();
@@ -85,13 +83,17 @@ namespace SmbMounter
             if (!startMinimized)
                 _mainForm.Show();
 
-            // 开机自动挂载
-            if (config.AutoMountOnStart && config.Drives.Any(d => d.Enabled))
+            // 隐藏启动也创建句柄；在消息循环启动后才刷新和自动挂载。
+            _ = _mainForm.Handle;
+            _mainForm.BeginInvoke(async () =>
             {
-                _ = AutoMountAsync(config);
-            }
+                await _mainForm.RunOperationAsync(_ => Task.FromResult("状态已刷新"));
+                try { await AutoMountAsync(config); }
+                catch (OperationCanceledException) when (Startup.IsCancellationRequested) { }
+            });
 
-            Application.Run();
+            try { Application.Run(); }
+            finally { _mutex.ReleaseMutex(); }
         }
 
         // ─── 系统托盘 ──────────────────────────────
@@ -117,22 +119,19 @@ namespace SmbMounter
             menu.Items.Add("📂 打开主窗口", null, (_, _) => ShowMainForm());
             menu.Items.Add("🔗 全部挂载", null, async (_, _) =>
             {
-                if (_mainForm == null) return;
-                var config = ConfigManager.Load();
-                await SmbMountService.MountAllAsync(config);
-                ShowBalloon("挂载完成");
+                Startup.Cancel();
+                if (_mainForm != null) ShowBalloon(await _mainForm.MountAllAsync() ?? "正在执行其他操作");
             });
-            menu.Items.Add("🔓 全部卸载", null, (_, _) =>
+            menu.Items.Add("🔓 全部卸载", null, async (_, _) =>
             {
-                var config = ConfigManager.Load();
-                SmbMountService.UnmountAll(config.Drives);
-                ShowBalloon("已全部卸载");
+                Startup.Cancel();
+                if (_mainForm != null) ShowBalloon(await _mainForm.UnmountAllAsync() ?? "正在执行其他操作");
             });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("⚙️ 设置", null, (_, _) =>
             {
                 ShowMainForm();
-                // 触发设置按钮点击
+                _mainForm?.OpenSettings();
             });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("❌ 退出", null, OnExit);
@@ -158,96 +157,81 @@ namespace SmbMounter
             }
         }
 
-        private static void OnExit(object? sender, EventArgs e)
-        {
-            // 退出前卸载所有由本程序挂载的驱动器
-            try
-            {
-                var config = ConfigManager.Load();
-                SmbMountService.UnmountAll(config.Drives);
-                ShowBalloon("已卸载所有驱动器并退出");
-            }
-            catch { }
+        internal static void CancelStartupMount() => Startup.Cancel();
 
+        private static async void OnExit(object? sender, EventArgs e)
+        {
+            if (_mainForm == null || _exiting) return;
+            _exiting = true;
+            Startup.Cancel();
+            var result = await _mainForm.RunOperationAsync(p => Task.FromResult(SmbMountService.UnmountOwned(p)), refresh: false);
+            if (result == null)
+            {
+                _exiting = false;
+                ShowBalloon("正在执行挂载或刷新，请稍后再退出");
+                return;
+            }
+            if (result != "卸载操作完成" && MessageBox.Show($"{result}。仍要退出吗？", "退出",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                _exiting = false;
+                return;
+            }
             _trayIcon?.Dispose();
-            _mutex.ReleaseMutex();
             Application.Exit();
         }
 
-        // ─── 开机自动挂载 ──────────────────────────────
-
         private static async Task AutoMountAsync(AppConfig config)
         {
+            if (!config.AutoMountOnStart || !config.Drives.Any(d => d.Enabled)) return;
             if (config.MountDelaySeconds > 0)
             {
                 ShowBalloon($"等待 {config.MountDelaySeconds} 秒后开始挂载...");
-                await Task.Delay(config.MountDelaySeconds * 1000);
+                await Task.Delay(TimeSpan.FromSeconds(config.MountDelaySeconds), Startup.Token);
             }
-
-            // 检测网络连通性：尝试 ping 第一个驱动器的主机
-            await WaitForNetworkAsync(config);
-
-            var progress = new Progress<string>(_ => { });
-            await SmbMountService.MountAllAsync(config, progress);
-
-            if (config.ShowNotificationOnMount)
+            var firstDrive = config.Drives.FirstOrDefault(d => d.Enabled);
+            var host = firstDrive == null ? null : ExtractHost(firstDrive.RemotePath);
+            if (host != null) await WaitForNetworkAsync(host, Startup.Token);
+            Startup.Token.ThrowIfCancellationRequested();
+            if (!config.AutoMountOnStart || _mainForm == null) return;
+            while (config.AutoMountOnStart && config.Drives.Any(d => d.Enabled))
             {
-                var mounted = SmbMountService.GetMountedDrives();
-                ShowBalloon($"挂载完成，已连接 {mounted.Count} 个驱动器");
+                Startup.Token.ThrowIfCancellationRequested();
+                var result = await _mainForm.MountAllAsync();
+                if (result != null)
+                {
+                    if (config.ShowNotificationOnMount) ShowBalloon(result);
+                    break;
+                }
+                await Task.Delay(500, Startup.Token);
             }
         }
 
-        /// <summary>
-        /// 等待网络就绪：检测第一个驱动器的主机是否可达
-        /// </summary>
-        private static async Task WaitForNetworkAsync(AppConfig config, int maxWaitSeconds = 60)
+        private static async Task WaitForNetworkAsync(string host, CancellationToken ct)
         {
-            var firstDrive = config.Drives.FirstOrDefault(d => d.Enabled);
-            if (firstDrive == null) return;
-
-            // 从 SMB 路径提取主机名或 IP
-            var host = ExtractHost(firstDrive.RemotePath);
-            if (host == null) return;
-
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            while (sw.Elapsed.TotalSeconds < maxWaitSeconds)
+            while (sw.Elapsed.TotalSeconds < 60)
             {
-                if (CanReachHost(host))
-                    return;
-
-                await Task.Delay(2000);
+                using var client = new TcpClient();
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attempt.CancelAfter(TimeSpan.FromSeconds(2));
+                try { await client.ConnectAsync(host, 445, attempt.Token); return; }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+                catch (SocketException) { }
+                await Task.Delay(2000, ct);
             }
         }
 
         private static string? ExtractHost(string remotePath)
         {
             // \\192.168.1.100\share -> 192.168.1.100
-            if (remotePath.StartsWith(@"\\"))
+            if (SmbMountService.IsSharePath(remotePath))
             {
                 var part = remotePath.Substring(2);
                 var slashIdx = part.IndexOf('\\');
                 return slashIdx > 0 ? part.Substring(0, slashIdx) : part;
             }
             return null;
-        }
-
-        private static bool CanReachHost(string host)
-        {
-            try
-            {
-                var psi = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = "ping",
-                    Arguments = $"-n 1 -w 1000 {host}",
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                };
-                using var proc = System.Diagnostics.Process.Start(psi)!;
-                proc.WaitForExit(3000);
-                return proc.ExitCode == 0;
-            }
-            catch { return false; }
         }
     }
 }

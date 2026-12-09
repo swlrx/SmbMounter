@@ -14,13 +14,15 @@ namespace SmbMounter
         private readonly TextBox _txtRemark;
         private readonly CheckBox _chkEnabled;
 
-        public DriveEditDialog() : this(new SmbDrive { DriveLetter = GetNextAvailableLetter() }) { }
+        private readonly IReadOnlyList<SmbDrive> _drives;
 
-        public DriveEditDialog(SmbDrive existing)
+        public DriveEditDialog(IReadOnlyList<SmbDrive> drives, SmbDrive? existing = null)
         {
+            _drives = drives;
+            existing ??= new SmbDrive { DriveLetter = GetNextAvailableLetter(drives) };
             Drive = existing;
             #region 初始化窗体
-            Text = existing.RemotePath.Length > 0 ? "编辑驱动器" : "添加驱动器";
+            Text = !string.IsNullOrEmpty(existing.RemotePath) ? "编辑驱动器" : "添加驱动器";
             Size = new Size(440, 450);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -108,24 +110,31 @@ namespace SmbMounter
 
         private void OnOk(object? sender, EventArgs e)
         {
-            var letter = _txtDriveLetter.Text.Trim().ToUpper();
-            if (letter.Length != 1 || letter[0] < 'D' || letter[0] > 'Z')
+            var letter = _txtDriveLetter.Text.Trim().ToUpperInvariant();
+            if (!SmbMountService.IsValidLetter(letter))
             {
                 MessageBox.Show("盘符必须是 D-Z 之间的单个字母", "输入错误", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             var path = _txtRemotePath.Text.Trim();
-            if (string.IsNullOrWhiteSpace(path) || !path.StartsWith(@"\\"))
+            if (!SmbMountService.IsSharePath(path))
             {
-                MessageBox.Show(@"SMB 路径必须以 \\ 开头", "输入错误", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(@"请输入有效共享路径，例如 \\服务器\共享名", "输入错误", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (_drives.Any(d => !ReferenceEquals(d, Drive) &&
+                string.Equals(d.DriveLetter, letter, StringComparison.OrdinalIgnoreCase)))
+            {
+                MessageBox.Show("此盘符已在配置中使用", "输入错误", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             Drive.DriveLetter = letter;
             Drive.RemotePath = path;
             Drive.Username = string.IsNullOrWhiteSpace(_txtUsername.Text) ? null : _txtUsername.Text.Trim();
-            Drive.Password = string.IsNullOrWhiteSpace(_txtPassword.Text) ? null : _txtPassword.Text;
+            Drive.Password = _txtPassword.Text.Length == 0 ? null : _txtPassword.Text;
             Drive.Remark = string.IsNullOrWhiteSpace(_txtRemark.Text) ? null : _txtRemark.Text.Trim();
             Drive.Enabled = _chkEnabled.Checked;
 
@@ -140,17 +149,17 @@ namespace SmbMounter
         }
 
         /// <summary>获取下一个可用的盘符</summary>
-        private static string GetNextAvailableLetter()
+        private static string GetNextAvailableLetter(IEnumerable<SmbDrive> drives)
         {
             var used = new HashSet<string>(Environment.GetLogicalDrives()
-                .Select(d => d.Substring(0, 1).ToUpper()));
+                .Select(d => d.Substring(0, 1)).Concat(drives.Select(d => d.DriveLetter)), StringComparer.OrdinalIgnoreCase);
 
             for (char c = 'Z'; c >= 'D'; c--)
             {
                 if (!used.Contains(c.ToString()))
                     return c.ToString();
             }
-            return "Z";
+            return "";
         }
     }
 }

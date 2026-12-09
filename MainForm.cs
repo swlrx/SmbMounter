@@ -5,7 +5,9 @@ namespace SmbMounter
     /// </summary>
     public class MainForm : Form
     {
-        private AppConfig _config;
+        private readonly AppConfig _config;
+        private bool _busy;
+        private bool _dialogOpen;
         private NotifyIcon? _trayIcon;
 
         // 控件
@@ -26,7 +28,6 @@ namespace SmbMounter
             if (appIcon != null)
                 Icon = appIcon;
             LoadDrives();
-            _ = RefreshStatusAsync();
         }
 
         public void SetTrayIcon(NotifyIcon trayIcon) => _trayIcon = trayIcon;
@@ -54,7 +55,7 @@ namespace SmbMounter
             _btnAdd = MakeButton("➕ 添加", OnAddDrive);
             _btnMountAll = MakeButton("🔗 全部挂载", OnMountAll);
             _btnUnmountAll = MakeButton("🔓 全部卸载", OnUnmountAll);
-            _btnRefresh = MakeButton("🔄 刷新状态", async (_, _) => await RefreshStatusAsync());
+            _btnRefresh = MakeButton("🔄 刷新状态", async (_, _) => await RunOperationAsync(_ => Task.FromResult("状态已刷新")));
             _btnSettings = MakeButton("⚙️ 设置", OnSettings);
             toolbar.Controls.AddRange(new Control[] { _btnAdd, _btnMountAll, _btnUnmountAll, _btnRefresh, _btnSettings });
 
@@ -136,7 +137,23 @@ namespace SmbMounter
             ctxMenu.Items.Add("🔓 卸载此项", null, OnUnmountSelected);
             ctxMenu.Items.Add(new ToolStripSeparator());
             ctxMenu.Items.Add("☑️ 切换启用/禁用", null, OnToggleSelected);
-            _grid.ContextMenuStrip = ctxMenu;
+            // 只为实际右击的单元格打开菜单，不沿用先前选中的行。
+            _grid.CellMouseUp += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Right || e.RowIndex < 0 || e.ColumnIndex < 0) return;
+                _grid.CurrentCell = _grid.Rows[e.RowIndex].Cells[e.ColumnIndex];
+                _grid.Rows[e.RowIndex].Selected = true;
+                ctxMenu.Show(Cursor.Position);
+            };
+            _grid.KeyDown += (_, e) =>
+            {
+                if ((e.KeyCode == Keys.Apps || (e.Shift && e.KeyCode == Keys.F10)) && _grid.CurrentCell is { } cell)
+                {
+                    var bounds = _grid.GetCellDisplayRectangle(cell.ColumnIndex, cell.RowIndex, true);
+                    ctxMenu.Show(_grid, new Point(bounds.Left, bounds.Bottom));
+                    e.SuppressKeyPress = true;
+                }
+            };
 
             // ── 布局 ──
             var mainPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0) };
@@ -147,14 +164,6 @@ namespace SmbMounter
             Controls.Add(toolbar);
             Controls.Add(_statusBar);
 
-            // ── 拖拽窗口 ──
-            toolbar.MouseDown += (_, e) =>
-            {
-                if (e.Button == MouseButtons.Left)
-                {
-                    // 允许拖拽
-                }
-            };
         }
 
         // ─── 数据加载 ──────────────────────────────
@@ -164,8 +173,7 @@ namespace SmbMounter
             _grid.Rows.Clear();
             foreach (var d in _config.Drives)
             {
-                var mounted = SmbMountService.IsMounted(d.DriveLetter);
-                var statusText = mounted ? "✅ 已挂载" : "⬜ 未挂载";
+                const string statusText = "待刷新";
                 var idx = _grid.Rows.Add(d.Enabled, $"{d.DriveLetter}:", d.RemotePath,
                     d.Username ?? "-", statusText, d.Remark ?? "");
                 _grid.Rows[idx].Tag = d;
@@ -174,48 +182,31 @@ namespace SmbMounter
 
         private async Task RefreshStatusAsync()
         {
-            _statusLabel.Text = "正在刷新状态...";
-            _btnRefresh.Enabled = false;
-            try
-            {
-                await Task.Run(() =>
-                {
-                    for (int i = 0; i < _grid.Rows.Count; i++)
-                    {
-                        var drive = _grid.Rows[i].Tag as SmbDrive;
-                        if (drive == null) continue;
-                        var mounted = SmbMountService.IsMounted(drive.DriveLetter);
-                        var rowIdx = i; // capture for closure
-                        var isMounted = mounted;
-                        this.BeginInvoke(() =>
-                        {
-                            _grid.Rows[rowIdx].Cells["Status"].Value = isMounted ? "✅ 已挂载" : "⬜ 未挂载";
-                        });
-                    }
-                });
-                _statusLabel.Text = $"共 {_config.Drives.Count} 个配置，就绪";
-            }
-            finally
-            {
-                _btnRefresh.Enabled = true;
-            }
+            var rows = _grid.Rows.Cast<DataGridViewRow>().ToArray();
+            var drives = rows.Select(row => (SmbDrive)row.Tag!).ToArray();
+            var statuses = await Task.Run(() => drives.Select(SmbMountService.GetStatus).ToArray());
+            for (int i = 0; i < rows.Length; i++)
+                rows[i].Cells["Status"].Value = statuses[i];
         }
 
-        // ─── 操作方法 ──────────────────────────────
-
-        private async void OnMountAll(object? sender, EventArgs e)
+        internal async Task<string?> RunOperationAsync(Func<IProgress<string>, Task<string>> operation,
+            bool refresh = true)
         {
+            if (_busy || _dialogOpen || IsDisposed) return null;
             SetBusy(true);
-            var progress = new Progress<string>(msg =>
-            {
-                Log(msg);
-                _statusLabel.Text = msg;
-            });
-
+            var progress = new Progress<string>(Log);
             try
             {
-                await SmbMountService.MountAllAsync(_config, progress);
-                await RefreshStatusAsync();
+                var result = await Task.Run(() => operation(progress));
+                Log(result);
+                if (refresh) await RefreshStatusAsync();
+                return result;
+            }
+            catch (Exception ex)
+            {
+                var result = $"操作失败：{ex.Message}";
+                Log(result);
+                return result;
             }
             finally
             {
@@ -223,25 +214,28 @@ namespace SmbMounter
             }
         }
 
-        private void OnUnmountAll(object? sender, EventArgs e)
+        internal Task<string?> MountAllAsync() => RunOperationAsync(p => SmbMountService.MountAllAsync(_config, p));
+        internal Task<string?> UnmountAllAsync() => RunOperationAsync(p => Task.FromResult(SmbMountService.UnmountAll(_config.Drives, p)));
+        private async void OnMountAll(object? sender, EventArgs e)
         {
-            var progress = new Progress<string>(msg =>
-            {
-                Log(msg);
-                _statusLabel.Text = msg;
-            });
-            SmbMountService.UnmountAll(_config.Drives, progress);
-            _ = RefreshStatusAsync();
+            Program.CancelStartupMount();
+            await MountAllAsync();
+        }
+        private async void OnUnmountAll(object? sender, EventArgs e)
+        {
+            Program.CancelStartupMount();
+            await UnmountAllAsync();
         }
 
         private void OnAddDrive(object? sender, EventArgs e)
         {
-            using var dlg = new DriveEditDialog();
-            if (dlg.ShowDialog(this) == DialogResult.OK)
+            using var dlg = new DriveEditDialog(_config.Drives);
+            if (ShowOwnedDialog(dlg) == DialogResult.OK)
             {
                 _config.Drives.Add(dlg.Drive);
                 ConfigManager.Save(_config);
                 LoadDrives();
+                _ = RunOperationAsync(_ => Task.FromResult("状态已刷新"));
             }
         }
 
@@ -252,11 +246,12 @@ namespace SmbMounter
             var drive = row.Tag as SmbDrive;
             if (drive == null) return;
 
-            using var dlg = new DriveEditDialog(drive);
-            if (dlg.ShowDialog(this) == DialogResult.OK)
+            using var dlg = new DriveEditDialog(_config.Drives, drive);
+            if (ShowOwnedDialog(dlg) == DialogResult.OK)
             {
                 ConfigManager.Save(_config);
                 LoadDrives();
+                _ = RunOperationAsync(_ => Task.FromResult("状态已刷新"));
             }
         }
 
@@ -273,32 +268,23 @@ namespace SmbMounter
                 _config.Drives.Remove(drive);
                 ConfigManager.Save(_config);
                 LoadDrives();
+                _ = RunOperationAsync(_ => Task.FromResult("状态已刷新"));
             }
         }
 
         private async void OnMountSelected(object? sender, EventArgs e)
         {
-            if (_grid.SelectedRows.Count == 0) return;
-            var drive = _grid.SelectedRows[0].Tag as SmbDrive;
-            if (drive == null) return;
-
-            SetBusy(true);
-            var progress = new Progress<string>(msg => { Log(msg); _statusLabel.Text = msg; });
-            await SmbMountService.MountWithRetryAsync(drive, _config.RetryCount,
-                _config.RetryIntervalSeconds, progress);
-            SetBusy(false);
-            await RefreshStatusAsync();
+            if (_grid.SelectedRows.Count == 0 || _grid.SelectedRows[0].Tag is not SmbDrive drive) return;
+            Program.CancelStartupMount();
+            await RunOperationAsync(async p => (await SmbMountService.MountWithRetryAsync(drive,
+                _config.RetryCount, _config.RetryIntervalSeconds, p)).message);
         }
 
-        private void OnUnmountSelected(object? sender, EventArgs e)
+        private async void OnUnmountSelected(object? sender, EventArgs e)
         {
-            if (_grid.SelectedRows.Count == 0) return;
-            var drive = _grid.SelectedRows[0].Tag as SmbDrive;
-            if (drive == null) return;
-
-            var (ok, msg) = SmbMountService.Unmount(drive.DriveLetter);
-            Log(ok ? $"✓ {drive.DriveLetter}: 已卸载" : $"✗ {msg}");
-            _ = RefreshStatusAsync();
+            if (_grid.SelectedRows.Count == 0 || _grid.SelectedRows[0].Tag is not SmbDrive drive) return;
+            Program.CancelStartupMount();
+            await RunOperationAsync(_ => Task.FromResult(SmbMountService.Unmount(drive).message));
         }
 
         private void OnToggleSelected(object? sender, EventArgs e)
@@ -309,7 +295,7 @@ namespace SmbMounter
 
             drive.Enabled = !drive.Enabled;
             ConfigManager.Save(_config);
-            LoadDrives();
+            _grid.SelectedRows[0].Cells["Enabled"].Value = drive.Enabled;
         }
 
         private void OnGridDoubleClick(object? sender, DataGridViewCellEventArgs e)
@@ -319,7 +305,7 @@ namespace SmbMounter
 
         private void OnGridCellContentClick(object? sender, DataGridViewCellEventArgs e)
         {
-            if (e.RowIndex < 0) return;
+            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
             if (_grid.Columns[e.ColumnIndex].Name != "Enabled") return;
 
             var drive = _grid.Rows[e.RowIndex].Tag as SmbDrive;
@@ -332,12 +318,21 @@ namespace SmbMounter
             ConfigManager.Save(_config);
         }
 
-        private void OnSettings(object? sender, EventArgs e)
+        private DialogResult ShowOwnedDialog(Form dialog)
         {
+            _dialogOpen = true;
+            try { return dialog.ShowDialog(this); }
+            finally { _dialogOpen = false; }
+        }
+
+        private void OnSettings(object? sender, EventArgs e) => OpenSettings();
+
+        internal void OpenSettings()
+        {
+            if (_busy || _dialogOpen) return;
             using var dlg = new SettingsDialog(_config);
-            if (dlg.ShowDialog(this) == DialogResult.OK)
+            if (ShowOwnedDialog(dlg) == DialogResult.OK)
             {
-                _config = dlg.Config;
                 ConfigManager.Save(_config);
             }
         }
@@ -355,6 +350,9 @@ namespace SmbMounter
 
         private void SetBusy(bool busy)
         {
+            _busy = busy;
+            _grid.Enabled = !busy;
+            _btnSettings.Enabled = !busy;
             _btnMountAll.Enabled = !busy;
             _btnUnmountAll.Enabled = !busy;
             _btnAdd.Enabled = !busy;
