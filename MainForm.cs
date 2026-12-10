@@ -134,6 +134,11 @@ namespace SmbMounter
             // ── 右键菜单 ──
             var ctxMenu = new ContextMenuStrip();
             ctxMenu.Items.Add("✏️ 编辑", null, (_, _) => OnEditDrive());
+            ctxMenu.Items.Add("复制配置", null, async (_, _) =>
+            {
+                if (_grid.SelectedRows.Count == 1 && _grid.SelectedRows[0].Tag is SmbDrive source)
+                    await AddDriveAsync(source);
+            });
             ctxMenu.Items.Add("🗑️ 删除", null, (_, _) => OnDeleteDrive());
             ctxMenu.Items.Add(new ToolStripSeparator());
             ctxMenu.Items.Add("🔗 挂载此项", null, OnMountSelected);
@@ -242,13 +247,22 @@ namespace SmbMounter
             await UnmountAllAsync();
         }
 
-        private async void OnAddDrive(object? sender, EventArgs e)
+        private async void OnAddDrive(object? sender, EventArgs e) => await AddDriveAsync();
+
+        private async Task AddDriveAsync(SmbDrive? template = null)
         {
-            using var dlg = new DriveEditDialog(_config.Drives);
+            if (OperationInProgress || IsDisposed) return;
+            using var dlg = new DriveEditDialog(_config.Drives, existing: null, template: template);
             if (ShowOwnedDialog(dlg) == DialogResult.OK)
             {
                 _config.Drives.Add(dlg.Drive);
-                ConfigManager.Save(_config);
+                try { ConfigManager.Save(_config); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _config.Drives.Remove(dlg.Drive);
+                    MessageBox.Show(this, $"配置未保存：{ex.Message}", "保存失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
                 LoadDrives();
                 if (dlg.MountAfterSave) await MountDriveAsync(dlg.Drive);
                 else await RunOperationAsync(_ => Task.FromResult("状态已刷新"));

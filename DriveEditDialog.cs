@@ -19,13 +19,24 @@ namespace SmbMounter
         private readonly IReadOnlyList<SmbDrive> _drives;
 
         public DriveEditDialog(IReadOnlyList<SmbDrive> drives, SmbDrive? existing = null)
+            : this(drives, existing, null) { }
+
+        internal DriveEditDialog(IReadOnlyList<SmbDrive> drives, SmbDrive? existing, SmbDrive? template)
         {
             _drives = drives;
             _existing = existing;
-            existing ??= new SmbDrive { DriveLetter = GetNextAvailableLetter(drives) };
+            existing ??= new SmbDrive
+            {
+                DriveLetter = GetNextAvailableLetter(drives),
+                RemotePath = template?.RemotePath ?? "",
+                Username = template?.Username,
+                Password = template?.Password,
+                Remark = template?.Remark,
+                Enabled = template?.Enabled ?? true,
+            };
             Drive = existing;
             #region 初始化窗体
-            Text = !string.IsNullOrEmpty(existing.RemotePath) ? "编辑驱动器" : "添加驱动器";
+            Text = template != null ? "复制配置" : _existing != null ? "编辑驱动器" : "添加驱动器";
             Size = new Size(540, 450);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
