@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -8,44 +7,49 @@ internal sealed record UpdatePackage(Version Version, Uri Url, long Size, string
 
 internal static class UpdateFeed
 {
-    private const string ReleaseRoot = "https://github.com/swlrx/SmbMounter/releases/download/";
-    private const string Latest = "https://api.github.com/repos/swlrx/SmbMounter/releases/latest";
+    private const string ReleaseRoot = "https://github.com/swlrx/SmbMounter/releases/";
+    private const string Manifest = "SmbMounter-update.json";
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false });
 
     internal static async Task<UpdatePackage?> CheckAsync(Version current)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        using var request = Request(new Uri(Latest));
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-        using var response = await Http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+        var latest = new Uri(ReleaseRoot + "latest");
+        using var request = Request(latest);
+        using var redirect = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        var version = ReadLatestVersion(latest, (int)redirect.StatusCode, redirect.Headers.Location);
+        if (version <= new Version(current.Major, current.Minor, Math.Max(0, current.Build))) return null;
+        using var response = await OpenDownloadAsync(new Uri($"{ReleaseRoot}download/v{version}/{Manifest}"), timeout.Token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
-        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false));
-        return ReadRelease(json.RootElement, current);
+        await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        var buffer = new byte[4097];
+        var length = await stream.ReadAtLeastAsync(buffer, buffer.Length, false, timeout.Token).ConfigureAwait(false);
+        if (length == buffer.Length) throw new InvalidDataException("更新清单过大。");
+        using var json = JsonDocument.Parse(buffer.AsMemory(0, length));
+        return ReadManifest(json.RootElement, version);
     }
 
-    internal static UpdatePackage? ReadRelease(JsonElement release, Version current)
+    internal static Version ReadLatestVersion(Uri latest, int status, Uri? location)
     {
-        if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean()) return null;
-        var tag = release.GetProperty("tag_name").GetString();
-        if (tag == null || !tag.StartsWith('v') || !Version.TryParse(tag[1..], out var version) ||
-            version.Build < 0 || version.Revision != -1 || tag != $"v{version}")
-            throw new InvalidDataException("发布版本号无效。");
+        if (status is not (301 or 302 or 303 or 307 or 308) || location == null ||
+            !Uri.TryCreate(latest, location, out var target) ||
+            !target.AbsoluteUri.StartsWith(ReleaseRoot + "tag/v", StringComparison.Ordinal) ||
+            !Version.TryParse(target.AbsoluteUri[(ReleaseRoot.Length + "tag/v".Length)..], out var version) ||
+            version.Build < 0 || version.Revision != -1 || target.AbsoluteUri != $"{ReleaseRoot}tag/v{version}")
+            throw new InvalidDataException($"无法读取 GitHub 正式版本（HTTP {status}）。请稍后重试。");
+        return version;
+    }
 
-        if (version <= new Version(current.Major, current.Minor, Math.Max(0, current.Build))) return null;
+    internal static UpdatePackage ReadManifest(JsonElement manifest, Version version)
+    {
         var fileName = $"SmbMounter_Setup_{version}.exe";
-        var url = new Uri($"{ReleaseRoot}{tag}/{fileName}");
-        var matches = release.GetProperty("assets").EnumerateArray()
-            .Where(a => a.GetProperty("name").GetString() == fileName).ToArray();
-        if (matches.Length != 1) throw new InvalidDataException("新版缺少唯一的 Windows 安装包。");
-        var asset = matches[0];
-        var digest = asset.TryGetProperty("digest", out var hash) ? hash.GetString() : null;
-        if (asset.GetProperty("state").GetString() != "uploaded" ||
-            asset.GetProperty("browser_download_url").GetString() != url.AbsoluteUri ||
-            !asset.GetProperty("size").TryGetInt64(out long size) || size <= 0 ||
-            digest is not { Length: 71 } || !digest.StartsWith("sha256:", StringComparison.Ordinal) ||
-            !digest[7..].All(Uri.IsHexDigit))
-            throw new InvalidDataException("新版安装包地址、大小或 SHA-256 无效。");
-        return new UpdatePackage(version, url, size, digest[7..]);
+        var digest = manifest.GetProperty("sha256").GetString();
+        if (manifest.GetProperty("version").GetString() != version.ToString() ||
+            manifest.GetProperty("file").GetString() != fileName ||
+            !manifest.GetProperty("size").TryGetInt64(out long size) || size <= 0 ||
+            digest is not { Length: 64 } || !digest.All(Uri.IsHexDigit))
+            throw new InvalidDataException("更新清单中的版本、安装包名称、大小或 SHA-256 无效。");
+        return new UpdatePackage(version, new Uri($"{ReleaseRoot}download/v{version}/{fileName}"), size, digest);
     }
 
     private static HttpRequestMessage Request(Uri url)

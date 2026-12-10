@@ -38,6 +38,8 @@ Windows 映射网络驱动器（SMB）时，如果远程服务器不可达或网
 
 **升级**：旧版本可直接运行新版安装包，原位升级并保留配置。
 
+从 v1.1.4 起，客户端通过 GitHub 网页的 Latest 跳转和 Release 附件 `SmbMounter-update.json` 检查更新，不再调用需要配额的 GitHub REST API。发布新版时必须把安装包和清单一起上传，再标为 Latest。用 `powershell -NoProfile -File scripts\update-manifest.ps1 -Installer publish\SmbMounter_Setup_<版本>.exe` 根据实际安装包生成清单。
+
 从 v1.1.2 开始，安装版启动后会自动检查 GitHub 正式版，也可在托盘右键选择 **检查更新**。v1.1.3 起，主窗口顶部也有 **检查更新** 按钮。发现新版会先询问，确认后下载完整安装包，显示进度并校验大小和 SHA-256。下载完成可立即退出、安装并重新打开；选稍后，则在本次运行从托盘主动退出时安装，不自动重开。关闭窗口到托盘不触发安装。绿色版仍手动更新。
 
 **卸载**：开始菜单 → 卸载 SMB Mounter，或 控制面板 → 卸载程序
