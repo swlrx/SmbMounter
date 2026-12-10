@@ -48,6 +48,7 @@ namespace SmbMounter
             {
                 Dock = DockStyle.Top,
                 Height = 44,
+                AutoSize = true,
                 Padding = new Padding(6),
                 FlowDirection = FlowDirection.LeftToRight,
             };
@@ -57,7 +58,8 @@ namespace SmbMounter
             _btnUnmountAll = MakeButton("🔓 全部卸载", OnUnmountAll);
             _btnRefresh = MakeButton("🔄 刷新状态", async (_, _) => await RunOperationAsync(_ => Task.FromResult("状态已刷新")));
             _btnSettings = MakeButton("⚙️ 设置", OnSettings);
-            toolbar.Controls.AddRange(new Control[] { _btnAdd, _btnMountAll, _btnUnmountAll, _btnRefresh, _btnSettings });
+            var btnUpdate = MakeButton("检查更新", async (_, _) => await Program.CheckForUpdatesManuallyAsync());
+            toolbar.Controls.AddRange(new Control[] { _btnAdd, _btnMountAll, _btnUnmountAll, _btnRefresh, _btnSettings, btnUpdate });
 
             // ── 驱动器列表 ──
             _grid = new DataGridView
@@ -227,7 +229,7 @@ namespace SmbMounter
             await UnmountAllAsync();
         }
 
-        private void OnAddDrive(object? sender, EventArgs e)
+        private async void OnAddDrive(object? sender, EventArgs e)
         {
             using var dlg = new DriveEditDialog(_config.Drives);
             if (ShowOwnedDialog(dlg) == DialogResult.OK)
@@ -235,11 +237,12 @@ namespace SmbMounter
                 _config.Drives.Add(dlg.Drive);
                 ConfigManager.Save(_config);
                 LoadDrives();
-                _ = RunOperationAsync(_ => Task.FromResult("状态已刷新"));
+                if (dlg.MountAfterSave) await MountDriveAsync(dlg.Drive);
+                else await RunOperationAsync(_ => Task.FromResult("状态已刷新"));
             }
         }
 
-        private void OnEditDrive()
+        private async void OnEditDrive()
         {
             if (_grid.SelectedRows.Count == 0) return;
             var row = _grid.SelectedRows[0];
@@ -251,7 +254,8 @@ namespace SmbMounter
             {
                 ConfigManager.Save(_config);
                 LoadDrives();
-                _ = RunOperationAsync(_ => Task.FromResult("状态已刷新"));
+                if (dlg.MountAfterSave) await MountDriveAsync(dlg.Drive);
+                else await RunOperationAsync(_ => Task.FromResult("状态已刷新"));
             }
         }
 
@@ -275,6 +279,11 @@ namespace SmbMounter
         private async void OnMountSelected(object? sender, EventArgs e)
         {
             if (_grid.SelectedRows.Count == 0 || _grid.SelectedRows[0].Tag is not SmbDrive drive) return;
+            await MountDriveAsync(drive);
+        }
+
+        private async Task MountDriveAsync(SmbDrive drive)
+        {
             Program.CancelStartupMount();
             await RunOperationAsync(async p => (await SmbMountService.MountWithRetryAsync(drive,
                 _config.RetryCount, _config.RetryIntervalSeconds, p)).message);

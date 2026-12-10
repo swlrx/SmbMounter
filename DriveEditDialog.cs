@@ -6,6 +6,7 @@ namespace SmbMounter
     public class DriveEditDialog : Form
     {
         public SmbDrive Drive { get; }
+        internal bool MountAfterSave { get; private set; }
 
         private readonly TextBox _txtDriveLetter;
         private readonly TextBox _txtRemotePath;
@@ -23,7 +24,7 @@ namespace SmbMounter
             Drive = existing;
             #region 初始化窗体
             Text = !string.IsNullOrEmpty(existing.RemotePath) ? "编辑驱动器" : "添加驱动器";
-            Size = new Size(440, 450);
+            Size = new Size(540, 450);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -50,9 +51,16 @@ namespace SmbMounter
             panel.Controls.Add(tip, 1, row++);
 
             // SMB 路径
-            _txtRemotePath = new TextBox { Text = existing.RemotePath, Width = 280 };
-            AddRow(panel, row++, "SMB 路径:", _txtRemotePath);
-            var tip2 = new Label { Text = @"例如: \\192.168.1.100\share", ForeColor = Color.Gray, Font = new Font(Font, FontStyle.Italic) };
+            _txtRemotePath = new TextBox { Text = existing.RemotePath, Dock = DockStyle.Fill };
+            var browse = new Button { Text = "浏览共享", AutoSize = true, Anchor = AnchorStyles.Left };
+            browse.Click += async (_, _) => await BrowseSharesAsync(browse);
+            var pathPanel = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
+            pathPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            pathPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            pathPanel.Controls.Add(_txtRemotePath, 0, 0);
+            pathPanel.Controls.Add(browse, 1, 0);
+            AddRow(panel, row++, "SMB 路径:", pathPanel);
+            var tip2 = new Label { Text = @"可先填服务器地址（如 192.168.1.100）再浏览共享", AutoSize = true, ForeColor = Color.Gray };
             panel.Controls.Add(tip2, 1, row++);
 
             // 用户名
@@ -100,6 +108,9 @@ namespace SmbMounter
 
             btnPanel.Controls.Add(btnCancel);
             btnPanel.Controls.Add(btnOk);
+            var btnMount = new Button { Text = "保存并挂载", Size = new Size(100, 32) };
+            btnMount.Click += (_, _) => SaveDrive(mountAfterSave: true);
+            btnPanel.Controls.Add(btnMount);
 
             Controls.Add(panel);
             Controls.Add(btnPanel);
@@ -108,7 +119,69 @@ namespace SmbMounter
             #endregion
         }
 
-        private void OnOk(object? sender, EventArgs e)
+        private async Task BrowseSharesAsync(Button browse)
+        {
+            var root = SmbShareBrowser.GetServerRoot(_txtRemotePath.Text);
+            if (root == null)
+            {
+                MessageBox.Show(this, @"请输入服务器名称、IP 或 \\服务器。", "浏览共享", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            browse.Enabled = _txtRemotePath.Enabled = false;
+            browse.Text = "正在查询…";
+            try
+            {
+                var shares = await Task.Run(() => SmbShareBrowser.ListShares(root));
+                if (IsDisposed || !Visible) return;
+                if (shares.Length == 0)
+                {
+                    MessageBox.Show(this, "当前 Windows 会话未发现可列出的共享文件夹。已知共享名时仍可手动填写路径。", "浏览共享");
+                    return;
+                }
+
+                using var picker = new Form
+                {
+                    Text = $"选择共享 — {root}", ClientSize = new Size(440, 300),
+                    StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false,
+                    ShowInTaskbar = false,
+                };
+                var list = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false, HorizontalScrollbar = true };
+                list.Items.AddRange(shares);
+                var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 40 };
+                var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
+                var choose = new Button { Text = "选择", AutoSize = true, DialogResult = DialogResult.OK, Enabled = false };
+                buttons.Controls.AddRange([cancel, choose]);
+                picker.Controls.Add(list);
+                picker.Controls.Add(buttons);
+                picker.CancelButton = cancel;
+                picker.AcceptButton = choose;
+                list.SelectedIndexChanged += (_, _) => choose.Enabled = list.SelectedIndex >= 0;
+                list.MouseDoubleClick += (_, e) =>
+                {
+                    if (list.IndexFromPoint(e.Location) >= 0) choose.PerformClick();
+                };
+                if (picker.ShowDialog(this) == DialogResult.OK && list.SelectedItem is string share)
+                    _txtRemotePath.Text = share;
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && Visible)
+                    MessageBox.Show(this, $"无法列出共享：{ex.Message}\n\n浏览使用当前 Windows 会话。可先在资源管理器登录该服务器再重试，或手动填写共享路径。", "浏览共享", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    browse.Enabled = _txtRemotePath.Enabled = true;
+                    browse.Text = "浏览共享";
+                }
+            }
+        }
+
+        private void OnOk(object? sender, EventArgs e) => SaveDrive(mountAfterSave: false);
+
+        private void SaveDrive(bool mountAfterSave)
         {
             var letter = _txtDriveLetter.Text.Trim().ToUpperInvariant();
             if (!SmbMountService.IsValidLetter(letter))
@@ -120,7 +193,7 @@ namespace SmbMounter
             var path = _txtRemotePath.Text.Trim();
             if (!SmbMountService.IsSharePath(path))
             {
-                MessageBox.Show(@"请输入有效共享路径，例如 \\服务器\共享名", "输入错误", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, @"挂载需要 \\服务器\共享名。只有服务器地址时，请先点击「浏览共享」。", "输入错误", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -138,6 +211,7 @@ namespace SmbMounter
             Drive.Remark = string.IsNullOrWhiteSpace(_txtRemark.Text) ? null : _txtRemark.Text.Trim();
             Drive.Enabled = _chkEnabled.Checked;
 
+            MountAfterSave = mountAfterSave;
             DialogResult = DialogResult.OK;
             Close();
         }

@@ -138,10 +138,7 @@ namespace SmbMounter
                 _mainForm?.OpenSettings();
             });
             menu.Items.Add(new ToolStripSeparator());
-            _updateMenuItem = new ToolStripMenuItem("检查更新…", null, async (_, _) =>
-            {
-                if (_updater != null && !_exiting) await _updater.CheckAsync(interactive: true);
-            });
+            _updateMenuItem = new ToolStripMenuItem("检查更新…", null, async (_, _) => await CheckForUpdatesManuallyAsync());
             menu.Items.Add(_updateMenuItem);
             menu.Opening += (_, _) =>
             {
@@ -173,6 +170,17 @@ namespace SmbMounter
         }
 
         internal static void CancelStartupMount() => Startup.Cancel();
+
+        internal static async Task CheckForUpdatesManuallyAsync()
+        {
+            if (_updater == null || _exiting) return;
+            if (_updater.IsBusy)
+            {
+                ShowBalloon("正在检查或下载更新，请稍候");
+                return;
+            }
+            await _updater.CheckAsync(interactive: true);
+        }
 
         private static async Task CheckForUpdatesOnStartupAsync()
         {
