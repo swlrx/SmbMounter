@@ -134,7 +134,7 @@ namespace SmbMounter
             // ── 右键菜单 ──
             var ctxMenu = new ContextMenuStrip();
             ctxMenu.Items.Add("✏️ 编辑", null, (_, _) => OnEditDrive());
-            ctxMenu.Items.Add("复制配置", null, async (_, _) =>
+            ctxMenu.Items.Add("📋 复制配置", null, async (_, _) =>
             {
                 if (_grid.SelectedRows.Count == 1 && _grid.SelectedRows[0].Tag is SmbDrive source)
                     await AddDriveAsync(source);
