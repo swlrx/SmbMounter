@@ -11,6 +11,8 @@ namespace SmbMounter
         private static Icon? _appIcon;
         private static readonly CancellationTokenSource Startup = new();
         private static bool _exiting;
+        private static UpdateController? _updater;
+        private static ToolStripMenuItem? _updateMenuItem;
 
         /// <summary>加载应用图标（同目录 app.ico -> 嵌入资源 -> 默认）</summary>
         private static Icon LoadAppIcon()
@@ -79,6 +81,7 @@ namespace SmbMounter
             var icon = LoadAppIcon();
             _mainForm = new MainForm(config, icon);
             _mainForm.SetTrayIcon(_trayIcon);
+            _updater = new UpdateController(_mainForm, () => ExitAsync(installNow: true));
 
             if (!startMinimized)
                 _mainForm.Show();
@@ -87,6 +90,7 @@ namespace SmbMounter
             _ = _mainForm.Handle;
             _mainForm.BeginInvoke(async () =>
             {
+                _ = CheckForUpdatesOnStartupAsync();
                 await _mainForm.RunOperationAsync(_ => Task.FromResult("状态已刷新"));
                 try { await AutoMountAsync(config); }
                 catch (OperationCanceledException) when (Startup.IsCancellationRequested) { }
@@ -134,6 +138,17 @@ namespace SmbMounter
                 _mainForm?.OpenSettings();
             });
             menu.Items.Add(new ToolStripSeparator());
+            _updateMenuItem = new ToolStripMenuItem("检查更新…", null, async (_, _) =>
+            {
+                if (_updater != null && !_exiting) await _updater.CheckAsync(interactive: true);
+            });
+            menu.Items.Add(_updateMenuItem);
+            menu.Opening += (_, _) =>
+            {
+                if (_updater == null) return;
+                _updateMenuItem.Text = _updater.MenuText;
+                _updateMenuItem.Enabled = !_updater.IsBusy && !_exiting;
+            };
             menu.Items.Add("❌ 退出", null, OnExit);
 
             return menu;
@@ -159,9 +174,22 @@ namespace SmbMounter
 
         internal static void CancelStartupMount() => Startup.Cancel();
 
-        private static async void OnExit(object? sender, EventArgs e)
+        private static async Task CheckForUpdatesOnStartupAsync()
+        {
+            await Task.Delay(3000);
+            if (_updater != null && !_exiting) await _updater.CheckAsync(interactive: false);
+        }
+
+        private static async void OnExit(object? sender, EventArgs e) => await ExitAsync(installNow: false);
+
+        private static async Task ExitAsync(bool installNow)
         {
             if (_mainForm == null || _exiting) return;
+            if (_updater?.IsBusy == true)
+            {
+                ShowBalloon("正在检查或下载更新，请稍后退出");
+                return;
+            }
             _exiting = true;
             Startup.Cancel();
             var result = await _mainForm.RunOperationAsync(p => Task.FromResult(SmbMountService.UnmountOwned(p)), refresh: false);
@@ -173,6 +201,13 @@ namespace SmbMounter
             }
             if (result != "卸载操作完成" && MessageBox.Show($"{result}。仍要退出吗？", "退出",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                _exiting = false;
+                return;
+            }
+            if (_updater?.TryLaunchInstaller(restart: installNow) == false &&
+                (installNow || MessageBox.Show("是否先退出，不安装更新？", "退出", MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes))
             {
                 _exiting = false;
                 return;

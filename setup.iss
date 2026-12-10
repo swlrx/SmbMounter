@@ -3,7 +3,7 @@
 ; Self-contained Windows x64 app; no runtime download required.
 
 #define MyAppName "SMB Mounter"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.1.2"
 #define MyAppPublisher "SmbMounter"
 #define MyAppExeName "SmbMounter.exe"
 
@@ -46,12 +46,40 @@ Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\app.ico"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SmbMounter"; ValueData: """{app}\{#MyAppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SmbMounter"; ValueData: """{app}\{#MyAppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart; Check: IsManualInstall
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent; Check: IsManualInstall
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: RestartAfterUpdate
 
 [Code]
+function IsManualInstall: Boolean;
+begin
+  Result := ExpandConstant('{param:SMBUPDATE|}') = '';
+end;
+
+function RestartAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:SMBUPDATE|}') = 'RESTART';
+end;
+
+function InitializeSetup: Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  if IsManualInstall then Exit;
+  // The verified installer is launched first so UAC cancellation can be handled;
+  // wait for the app to finish its normal exit before replacing files.
+  for I := 1 to 50 do
+  begin
+    if not CheckForMutexes('SmbMounter_SingleInstance') then Exit;
+    Sleep(200);
+  end;
+  Result := False;
+  MsgBox('Please close SmbMounter and run the update again.', mbError, MB_OK);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
