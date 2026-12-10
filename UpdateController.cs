@@ -8,6 +8,7 @@ internal sealed class UpdateController
     private readonly Form _owner;
     private readonly Func<Task> _install;
     private bool _busy;
+    private UpdateProgressDialog? _progress;
     private (UpdatePackage Package, string Path)? _ready;
 
     internal UpdateController(Form owner, Func<Task> install)
@@ -18,11 +19,17 @@ internal sealed class UpdateController
 
     internal bool IsBusy => _busy;
     internal bool IsReady => _ready != null;
-    internal string MenuText => IsReady ? "安装已下载的更新" : _busy ? "正在检查或下载更新…" : "检查更新…";
+    internal bool CanShowProgress => _progress is { IsDisposed: false };
+    internal string MenuText => CanShowProgress ? "显示更新下载进度" : IsReady ? "安装已下载的更新" : _busy ? "正在检查更新…" : "检查更新…";
 
     internal async Task CheckAsync(bool interactive)
     {
-        if (_busy || _owner.IsDisposed) return;
+        if (_owner.IsDisposed) return;
+        if (_busy)
+        {
+            if (interactive && CanShowProgress) _progress!.Reveal();
+            return;
+        }
         if (IsReady)
         {
             if (interactive) await _install();
@@ -45,20 +52,25 @@ internal sealed class UpdateController
                 if (interactive) Notify("当前已是最新版本。", "检查更新");
                 return;
             }
-            if (Ask($"当前版本：{current.ToString(3)}\n最新版本：{package.Version}\n\n是否立即下载更新？", "发现新版本") != DialogResult.Yes)
+            if (!Confirm($"当前版本：{current.ToString(3)}\n最新版本：{package.Version}\n\n是否立即下载更新？", "发现新版本", "下载更新"))
                 return;
 
             downloading = true;
             directory = Directory.CreateTempSubdirectory("SmbMounter-update-").FullName;
             var path = Path.Combine(directory, $"SmbMounter_Setup_{package.Version}.exe");
-            using (var progress = new UpdateProgressDialog(package.Version))
+            using (var progress = new UpdateProgressDialog(_owner, package.Version, package.Size))
             {
-                progress.Show(Owner);
-                await UpdateFeed.DownloadAsync(package, path, new Progress<int>(progress.Report), progress.Token);
+                _progress = progress;
+                try
+                {
+                    progress.Reveal();
+                    await UpdateFeed.DownloadAsync(package, path, new Progress<UpdateProgress>(progress.Report), CancellationToken.None);
+                }
+                finally { _progress = null; }
             }
             _ready = (package, path);
             directory = null;
-            installNow = Ask($"版本 {package.Version} 已下载并校验。\n\n立即退出并安装？选“否”可在下次从托盘主动退出时安装。", "更新已下载") == DialogResult.Yes;
+            installNow = Confirm($"版本 {package.Version} 已下载并校验。\n\n是否立即退出并安装？选择「稍后」可在主动退出时安装。", "更新已下载", "立即安装");
         }
         catch (OperationCanceledException)
         {
@@ -105,8 +117,23 @@ internal sealed class UpdateController
     }
 
     private IWin32Window? Owner => _owner.Visible && !_owner.IsDisposed ? _owner : null;
-    private DialogResult Ask(string message, string title) =>
-        MessageBox.Show(Owner, message, title, MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2);
+    private bool Confirm(string message, string title, string action)
+    {
+        using var dialog = new Form { Text = title, ClientSize = new Size(430, 158),
+            AutoScaleMode = AutoScaleMode.Dpi, FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = Owner == null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent,
+            MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false };
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 46,
+            FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8, 2, 8, 0) };
+        var later = new Button { Text = "稍后", DialogResult = DialogResult.Cancel, Width = 96 };
+        var accept = new Button { Text = action, DialogResult = DialogResult.OK, Width = 96 };
+        buttons.Controls.AddRange([later, accept]);
+        dialog.Controls.Add(new Label { Text = message, Dock = DockStyle.Fill, Padding = new Padding(14) });
+        dialog.Controls.Add(buttons);
+        dialog.AcceptButton = accept;
+        dialog.CancelButton = later;
+        return dialog.ShowDialog(Owner) == DialogResult.OK;
+    }
     private void Notify(string message, string title, MessageBoxIcon icon = MessageBoxIcon.Information) =>
         MessageBox.Show(Owner, message, title, MessageBoxButtons.OK, icon);
     private static void TryDelete(string directory)

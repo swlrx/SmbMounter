@@ -153,7 +153,7 @@ namespace SmbMounter
             {
                 if (_updater == null) return;
                 _updateMenuItem.Text = _updater.MenuText;
-                _updateMenuItem.Enabled = !_updater.IsBusy && !_exiting;
+                _updateMenuItem.Enabled = (!_updater.IsBusy || _updater.CanShowProgress) && !_exiting;
             };
             menu.Items.Add("❌ 退出", null, OnExit);
 
@@ -183,7 +183,7 @@ namespace SmbMounter
         internal static async Task CheckForUpdatesManuallyAsync()
         {
             if (_updater == null || _exiting) return;
-            if (_updater.IsBusy)
+            if (_updater.IsBusy && !_updater.CanShowProgress)
             {
                 ShowBalloon("正在检查或下载更新，请稍候");
                 return;

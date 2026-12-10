@@ -1,9 +1,14 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace SmbMounter;
 
 internal sealed record UpdatePackage(Version Version, Uri Url, long Size, string Sha256);
+internal readonly record struct UpdateProgress(long Transferred, long Total, double BytesPerSecond, bool Verified = false)
+{
+    internal double Percent => Verified ? 100 : Math.Clamp(Transferred * 100d / Math.Max(1, Total), 0, 99.9);
+}
 
 internal static class UpdateFeed
 {
@@ -59,7 +64,7 @@ internal static class UpdateFeed
         return request;
     }
 
-    internal static async Task DownloadAsync(UpdatePackage package, string path, IProgress<int> progress, CancellationToken ct)
+    internal static async Task DownloadAsync(UpdatePackage package, string path, IProgress<UpdateProgress> progress, CancellationToken ct)
     {
         using var response = await OpenDownloadAsync(package.Url, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
@@ -92,12 +97,14 @@ internal static class UpdateFeed
     }
 
     internal static async Task CopyVerifiedAsync(Stream source, Stream dest, UpdatePackage package,
-        IProgress<int> progress, CancellationToken ct)
+        IProgress<UpdateProgress> progress, CancellationToken ct)
     {
         var buffer = new byte[81920];
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long copied = 0;
-        int last = -1;
+        long sampled = 0;
+        double speed = 0;
+        var clock = Stopwatch.StartNew();
         while (true)
         {
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -108,12 +115,19 @@ internal static class UpdateFeed
             await dest.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
             hash.AppendData(buffer, 0, count);
             copied += count;
-            int percent = Math.Min(99, (int)(copied * 100d / package.Size));
-            if (percent != last) progress.Report(last = percent);
+            var elapsed = clock.Elapsed.TotalSeconds;
+            if (elapsed >= 0.25 || copied == package.Size)
+            {
+                if (elapsed >= 0.25) speed = (copied - sampled) / elapsed;
+                progress.Report(new(copied, package.Size, speed));
+                sampled = copied;
+                clock.Restart();
+            }
         }
         if (copied != package.Size || !MatchesSha256(hash.GetHashAndReset(), package))
             throw new InvalidDataException("安装包不完整或 SHA-256 校验失败。");
-        progress.Report(100);
+        await dest.FlushAsync(ct).ConfigureAwait(false);
+        progress.Report(new(copied, package.Size, 0, Verified: true));
     }
 
     internal static bool MatchesSha256(byte[] hash, UpdatePackage package) =>

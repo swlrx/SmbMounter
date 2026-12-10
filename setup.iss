@@ -3,7 +3,7 @@
 ; Self-contained Windows x64 app; no runtime download required.
 
 #define MyAppName "SMB Mounter"
-#define MyAppVersion "1.1.5"
+#define MyAppVersion "1.1.6"
 #define MyAppPublisher "SmbMounter"
 #define MyAppExeName "SmbMounter.exe"
 
