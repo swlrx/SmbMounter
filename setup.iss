@@ -3,7 +3,7 @@
 ; Self-contained Windows x64 app; no runtime download required.
 
 #define MyAppName "SMB Mounter"
-#define MyAppVersion "1.1.4"
+#define MyAppVersion "1.1.5"
 #define MyAppPublisher "SmbMounter"
 #define MyAppExeName "SmbMounter.exe"
 
@@ -25,7 +25,9 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 UninstallDisplayName={#MyAppName}
 SetupIconFile=app.ico
-CloseApplications=force
+CloseApplications=yes
+CloseApplicationsFilter={#MyAppExeName}
+RestartApplications=no
 
 AppModifyPath="{app}\{#MyAppExeName}"
 

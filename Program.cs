@@ -1,5 +1,3 @@
-using System.Net.Sockets;
-
 namespace SmbMounter
 {
     internal static class Program
@@ -81,6 +79,13 @@ namespace SmbMounter
             var icon = LoadAppIcon();
             _mainForm = new MainForm(config, icon);
             _mainForm.SetTrayIcon(_trayIcon);
+            // Restart Manager can close the form during an external installation.
+            // Application.Run() has no owning form, so explicitly end its message loop.
+            _mainForm.FormClosed += (_, _) =>
+            {
+                Startup.Cancel();
+                if (!_exiting) Application.ExitThread();
+            };
             _updater = new UpdateController(_mainForm, () => ExitAsync(installNow: true));
 
             if (!startMinimized)
@@ -97,7 +102,11 @@ namespace SmbMounter
             });
 
             try { Application.Run(); }
-            finally { _mutex.ReleaseMutex(); }
+            finally
+            {
+                _trayIcon?.Dispose();
+                _mutex.ReleaseMutex();
+            }
         }
 
         // ─── 系统托盘 ──────────────────────────────
@@ -198,29 +207,33 @@ namespace SmbMounter
                 ShowBalloon("正在检查或下载更新，请稍后退出");
                 return;
             }
+            var installing = installNow || _updater?.IsReady == true;
+            if (_mainForm.OperationInProgress)
+            {
+                Startup.Cancel();
+                ShowBalloon(installing ? "正在执行盘符操作，请完成后再安装更新" : "正在执行挂载或刷新，请稍后再退出");
+                return;
+            }
             _exiting = true;
             Startup.Cancel();
-            var result = await _mainForm.RunOperationAsync(p => Task.FromResult(SmbMountService.UnmountOwned(p)), refresh: false);
-            if (result == null)
+            if (!installing)
             {
-                _exiting = false;
-                ShowBalloon("正在执行挂载或刷新，请稍后再退出");
-                return;
+                var result = await _mainForm.RunOperationAsync(p => Task.FromResult(SmbMountService.UnmountOwned(p)), refresh: false);
+                if (result == null || (result != "卸载操作完成" && MessageBox.Show($"{result}。仍要退出吗？", "退出",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes))
+                {
+                    _exiting = false;
+                    return;
+                }
             }
-            if (result != "卸载操作完成" && MessageBox.Show($"{result}。仍要退出吗？", "退出",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-            {
-                _exiting = false;
-                return;
-            }
-            if (_updater?.TryLaunchInstaller(restart: installNow) == false &&
+            // Updating the executable never requires disconnecting Windows network drives.
+            if (installing && _updater?.TryLaunchInstaller(restart: installNow) == false &&
                 (installNow || MessageBox.Show("是否先退出，不安装更新？", "退出", MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes))
             {
                 _exiting = false;
                 return;
             }
-            _trayIcon?.Dispose();
             Application.Exit();
         }
 
@@ -232,15 +245,13 @@ namespace SmbMounter
                 ShowBalloon($"等待 {config.MountDelaySeconds} 秒后开始挂载...");
                 await Task.Delay(TimeSpan.FromSeconds(config.MountDelaySeconds), Startup.Token);
             }
-            var firstDrive = config.Drives.FirstOrDefault(d => d.Enabled);
-            var host = firstDrive == null ? null : ExtractHost(firstDrive.RemotePath);
-            if (host != null) await WaitForNetworkAsync(host, Startup.Token);
             Startup.Token.ThrowIfCancellationRequested();
             if (!config.AutoMountOnStart || _mainForm == null) return;
             while (config.AutoMountOnStart && config.Drives.Any(d => d.Enabled))
             {
                 Startup.Token.ThrowIfCancellationRequested();
-                var result = await _mainForm.MountAllAsync();
+                var result = await _mainForm.MountAllAsync(Startup.Token);
+                if (Startup.IsCancellationRequested) return;
                 if (result != null)
                 {
                     if (config.ShowNotificationOnMount) ShowBalloon(result);
@@ -248,33 +259,6 @@ namespace SmbMounter
                 }
                 await Task.Delay(500, Startup.Token);
             }
-        }
-
-        private static async Task WaitForNetworkAsync(string host, CancellationToken ct)
-        {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            while (sw.Elapsed.TotalSeconds < 60)
-            {
-                using var client = new TcpClient();
-                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                attempt.CancelAfter(TimeSpan.FromSeconds(2));
-                try { await client.ConnectAsync(host, 445, attempt.Token); return; }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
-                catch (SocketException) { }
-                await Task.Delay(2000, ct);
-            }
-        }
-
-        private static string? ExtractHost(string remotePath)
-        {
-            // \\192.168.1.100\share -> 192.168.1.100
-            if (SmbMountService.IsSharePath(remotePath))
-            {
-                var part = remotePath.Substring(2);
-                var slashIdx = part.IndexOf('\\');
-                return slashIdx > 0 ? part.Substring(0, slashIdx) : part;
-            }
-            return null;
         }
     }
 }

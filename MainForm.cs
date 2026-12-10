@@ -28,6 +28,7 @@ namespace SmbMounter
             if (appIcon != null)
                 Icon = appIcon;
             LoadDrives();
+            Activated += async (_, _) => await RunOperationAsync(_ => Task.FromResult(""));
         }
 
         public void SetTrayIcon(NotifyIcon trayIcon) => _trayIcon = trayIcon;
@@ -98,7 +99,7 @@ namespace SmbMounter
                 new DataGridViewTextBoxColumn { Name = "DriveLetter", HeaderText = "盘符", Width = 55 },
                 new DataGridViewTextBoxColumn { Name = "RemotePath", HeaderText = "SMB 路径", Width = 220 },
                 new DataGridViewTextBoxColumn { Name = "Username", HeaderText = "用户名", Width = 90 },
-                new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "状态", Width = 70 },
+                new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "状态", Width = 105 },
                 new DataGridViewTextBoxColumn { Name = "Remark", HeaderText = "备注", FillWeight = 100 }
             );
             ((DataGridViewColumn)_grid.Columns["RemotePath"]!).AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
@@ -187,22 +188,34 @@ namespace SmbMounter
             var rows = _grid.Rows.Cast<DataGridViewRow>().ToArray();
             var drives = rows.Select(row => (SmbDrive)row.Tag!).ToArray();
             var statuses = await Task.Run(() => drives.Select(SmbMountService.GetStatus).ToArray());
+            if (IsDisposed) return;
             for (int i = 0; i < rows.Length; i++)
+            {
                 rows[i].Cells["Status"].Value = statuses[i];
+                rows[i].Cells["Status"].ToolTipText = statuses[i];
+            }
         }
 
+        internal bool OperationInProgress => _busy || _dialogOpen;
+
         internal async Task<string?> RunOperationAsync(Func<IProgress<string>, Task<string>> operation,
-            bool refresh = true)
+            bool refresh = true, Action? onCompleted = null)
         {
-            if (_busy || _dialogOpen || IsDisposed) return null;
+            if (OperationInProgress || IsDisposed) return null;
             SetBusy(true);
             var progress = new Progress<string>(Log);
             try
             {
                 var result = await Task.Run(() => operation(progress));
-                Log(result);
+                if (IsDisposed) return null;
+                if (result.Length > 0) Log(result);
+                onCompleted?.Invoke();
                 if (refresh) await RefreshStatusAsync();
                 return result;
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
             }
             catch (Exception ex)
             {
@@ -212,11 +225,11 @@ namespace SmbMounter
             }
             finally
             {
-                SetBusy(false);
+                if (!IsDisposed) SetBusy(false);
             }
         }
 
-        internal Task<string?> MountAllAsync() => RunOperationAsync(p => SmbMountService.MountAllAsync(_config, p));
+        internal Task<string?> MountAllAsync(CancellationToken ct = default) => RunOperationAsync(p => SmbMountService.MountAllAsync(_config, p, ct));
         internal Task<string?> UnmountAllAsync() => RunOperationAsync(p => Task.FromResult(SmbMountService.UnmountAll(_config.Drives, p)));
         private async void OnMountAll(object? sender, EventArgs e)
         {
@@ -252,10 +265,37 @@ namespace SmbMounter
             using var dlg = new DriveEditDialog(_config.Drives, drive);
             if (ShowOwnedDialog(dlg) == DialogResult.OK)
             {
-                ConfigManager.Save(_config);
-                LoadDrives();
-                if (dlg.MountAfterSave) await MountDriveAsync(dlg.Drive);
-                else await RunOperationAsync(_ => Task.FromResult("状态已刷新"));
+                Program.CancelStartupMount();
+                var next = dlg.Drive;
+                var mount = dlg.MountAfterSave;
+                (bool success, string message) edit = default;
+                var result = await RunOperationAsync(async p =>
+                {
+                    edit = mount
+                        ? await SmbMountService.SwitchMappingAsync(drive, next, _config.RetryCount, _config.RetryIntervalSeconds, p)
+                        : SmbMountService.CanSaveEdit(drive, next);
+                    return edit.message;
+                }, onCompleted: () =>
+                {
+                    if (!edit.success) return;
+                    var index = _config.Drives.IndexOf(drive);
+                    _config.Drives[index] = next;
+                    try { ConfigManager.Save(_config); }
+                    catch (Exception ex)
+                    {
+                        _config.Drives[index] = drive;
+                        throw new IOException(mount ? $"Windows 映射已切换，但配置未保存：{ex.Message}" : ex.Message, ex);
+                    }
+                    row.Tag = next;
+                    row.Cells["Enabled"].Value = next.Enabled;
+                    row.Cells["DriveLetter"].Value = $"{next.DriveLetter}:";
+                    row.Cells["RemotePath"].Value = next.RemotePath;
+                    row.Cells["Username"].Value = next.Username ?? "-";
+                    row.Cells["Remark"].Value = next.Remark ?? "";
+                    Log("配置已保存");
+                });
+                if (result != null && (!edit.success || result.StartsWith("操作失败：", StringComparison.Ordinal)))
+                    MessageBox.Show(this, result, "未能保存配置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
@@ -371,6 +411,7 @@ namespace SmbMounter
 
         private void Log(string message)
         {
+            if (IsDisposed) return;
             var time = DateTime.Now.ToString("HH:mm:ss");
             _logBox.AppendText($"[{time}] {message}{Environment.NewLine}");
         }

@@ -5,7 +5,8 @@ namespace SmbMounter
     /// </summary>
     public class DriveEditDialog : Form
     {
-        public SmbDrive Drive { get; }
+        public SmbDrive Drive { get; private set; }
+        private readonly SmbDrive? _existing;
         internal bool MountAfterSave { get; private set; }
 
         private readonly TextBox _txtDriveLetter;
@@ -20,6 +21,7 @@ namespace SmbMounter
         public DriveEditDialog(IReadOnlyList<SmbDrive> drives, SmbDrive? existing = null)
         {
             _drives = drives;
+            _existing = existing;
             existing ??= new SmbDrive { DriveLetter = GetNextAvailableLetter(drives) };
             Drive = existing;
             #region 初始化窗体
@@ -197,19 +199,21 @@ namespace SmbMounter
                 return;
             }
 
-            if (_drives.Any(d => !ReferenceEquals(d, Drive) &&
+            if (_drives.Any(d => !ReferenceEquals(d, _existing) &&
                 string.Equals(d.DriveLetter, letter, StringComparison.OrdinalIgnoreCase)))
             {
                 MessageBox.Show("此盘符已在配置中使用", "输入错误", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            Drive.DriveLetter = letter;
-            Drive.RemotePath = path;
-            Drive.Username = string.IsNullOrWhiteSpace(_txtUsername.Text) ? null : _txtUsername.Text.Trim();
-            Drive.Password = _txtPassword.Text.Length == 0 ? null : _txtPassword.Text;
-            Drive.Remark = string.IsNullOrWhiteSpace(_txtRemark.Text) ? null : _txtRemark.Text.Trim();
-            Drive.Enabled = _chkEnabled.Checked;
+            Drive = new SmbDrive
+            {
+                DriveLetter = letter, RemotePath = path,
+                Username = string.IsNullOrWhiteSpace(_txtUsername.Text) ? null : _txtUsername.Text.Trim(),
+                Password = _txtPassword.Text.Length == 0 ? null : _txtPassword.Text,
+                Remark = string.IsNullOrWhiteSpace(_txtRemark.Text) ? null : _txtRemark.Text.Trim(),
+                Enabled = _chkEnabled.Checked,
+            };
 
             MountAfterSave = mountAfterSave;
             DialogResult = DialogResult.OK;

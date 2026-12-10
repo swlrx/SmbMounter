@@ -42,7 +42,16 @@ namespace SmbMounter
         {
             Directory.CreateDirectory(ConfigDir);
             var json = JsonSerializer.Serialize(config, JsonOptions);
-            File.WriteAllText(ConfigPath, json);
+            var temp = Path.Combine(ConfigDir, $"config-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                File.WriteAllText(temp, json);
+                File.Move(temp, ConfigPath, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
         }
 
         /// <summary>打开配置文件所在目录</summary>
